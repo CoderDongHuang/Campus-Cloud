@@ -97,7 +97,7 @@ public class AuthService {
         user.setPhone(phone);
         user.setPassword(passwordEncoder.encode(password));
         user.setNickname("用户" + phone.substring(7));
-        user.setUserType(userType != null && !userType.isEmpty() ? userType.toUpperCase() : "STUDENT");
+        user.setUserType("STUDENT");
         user.setStatus(1);
         userMapper.insert(user);
 

@@ -10,6 +10,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.exception.ErrorCode;
+import com.sharecampus.common.security.UserContext;
 
 @RestController
 @RequestMapping("/api/v1/product")
@@ -42,12 +45,14 @@ public class ProductController {
     // ===== 后台管理 =====
     @PostMapping("/admin/spu")
     public Result<Void> saveSpu(@RequestBody ProductSpu spu) {
+        requireAdmin();
         productService.saveSpu(spu);
         return Result.success();
     }
 
     @PutMapping("/admin/spu/{id}")
     public Result<Void> updateSpu(@PathVariable Long id, @RequestBody ProductSpu spu) {
+        requireAdmin();
         spu.setId(id);
         productService.updateSpu(spu);
         return Result.success();
@@ -55,20 +60,29 @@ public class ProductController {
 
     @PutMapping("/admin/spu/{id}/status")
     public Result<Void> updateStatus(@PathVariable Long id, @RequestBody Map<String, Integer> body) {
+        requireAdmin();
         productService.updateSpuStatus(id, body.get("status"));
         return Result.success();
     }
 
     @PostMapping("/admin/sku")
     public Result<Void> saveSku(@RequestBody ProductSku sku) {
+        requireAdmin();
         productService.saveSku(sku);
         return Result.success();
     }
 
     @PutMapping("/admin/sku/{id}")
     public Result<Void> updateSku(@PathVariable Long id, @RequestBody ProductSku sku) {
+        requireAdmin();
         sku.setId(id);
         productService.updateSku(sku);
         return Result.success();
+    }
+
+    private void requireAdmin() {
+        if (UserContext.get() == null || !"ADMIN".equals(UserContext.get().getUserType())) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
     }
 }

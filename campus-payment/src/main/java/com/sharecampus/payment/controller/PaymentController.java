@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
 import java.util.Map;
+import com.sharecampus.common.security.UserContext;
 
 @RestController
 @RequestMapping("/api/v1/payment")
@@ -22,7 +23,9 @@ public class PaymentController {
         Long orderId = Long.valueOf(body.get("orderId").toString());
         String orderNo = (String) body.get("orderNo");
         BigDecimal amount = new BigDecimal(body.get("amount").toString());
-        Long userId = Long.valueOf(body.getOrDefault("userId", "1").toString());
+        Long userId = UserContext.currentUserId();
+        if (userId == null) throw new com.sharecampus.common.core.exception.BizException(
+                com.sharecampus.common.core.exception.ErrorCode.UNAUTHORIZED);
         return Result.success(paymentService.pay(orderId, orderNo, amount, userId));
     }
 
@@ -34,6 +37,10 @@ public class PaymentController {
 
     @PostMapping("/refund")
     public Result<PayRefund> refund(@RequestBody Map<String, Object> body) {
+        if (UserContext.get() == null || !"ADMIN".equals(UserContext.get().getUserType())) {
+            throw new com.sharecampus.common.core.exception.BizException(
+                    com.sharecampus.common.core.exception.ErrorCode.FORBIDDEN);
+        }
         String orderNo = (String) body.get("orderNo");
         BigDecimal amount = new BigDecimal(body.get("amount").toString());
         String reason = (String) body.getOrDefault("reason", "用户申请退款");

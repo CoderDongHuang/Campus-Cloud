@@ -12,6 +12,8 @@ import com.sharecampus.payment.channel.PaymentChannel;
 import com.sharecampus.payment.entity.PayOrder;
 import com.sharecampus.payment.entity.PayRefund;
 import com.sharecampus.payment.mapper.PayOrderMapper;
+import com.sharecampus.payment.mapper.PayRefundMapper;
+import com.sharecampus.payment.feign.OrderPaymentClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -32,10 +34,21 @@ public class PaymentService {
     private final PaymentChannel paymentChannel;
     private final MqSender mqSender;
     private final StringRedisTemplate redisTemplate;
+    private final OrderPaymentClient orderPaymentClient;
+    private final PayRefundMapper payRefundMapper;
 
     /** 发起支付 */
     @Transactional
     public PayOrder pay(Long orderId, String orderNo, BigDecimal amount, Long userId) {
+        Map<String, Object> order = orderPaymentClient.paymentInfo(orderNo,
+                "campus-cloud-gateway-2026", String.valueOf(userId),
+                String.valueOf(UserContext.currentTenantId()),
+                UserContext.get() != null ? UserContext.get().getUserType() : "").getData();
+        if (order == null || !orderId.equals(((Number) order.get("orderId")).longValue())
+                || new BigDecimal(order.get("amount").toString()).compareTo(amount) != 0
+                || !userId.equals(((Number) order.get("userId")).longValue())) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
         String payOrderNo = "PAY" + IdUtil.getSnowflake().nextIdStr();
         PayOrder payOrder = new PayOrder();
         payOrder.setPayOrderNo(payOrderNo);
@@ -99,6 +112,15 @@ public class PaymentService {
         if (amount.compareTo(payOrder.getAmount()) > 0) {
             throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
         }
+        if (amount.signum() <= 0) {
+            throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
+        }
+        Long activeRefunds = payRefundMapper.selectCount(new LambdaQueryWrapper<PayRefund>()
+                .eq(PayRefund::getPayOrderNo, payOrder.getPayOrderNo())
+                .in(PayRefund::getStatus, "REFUNDING", "REFUND_SUCCESS"));
+        if (activeRefunds != null && activeRefunds > 0) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
         PayRefund refund = new PayRefund();
         refund.setRefundNo("RFD" + IdUtil.getSnowflake().nextIdStr());
         refund.setPayOrderNo(payOrder.getPayOrderNo());
@@ -106,9 +128,11 @@ public class PaymentService {
         refund.setRefundAmount(amount);
         refund.setReason(reason);
         refund.setStatus("REFUNDING");
-        String channelRefundNo = paymentChannel.refund(payOrder.getChannelTradeNo(), amount, reason);
+        String channelRefundNo = paymentChannel.refund(
+                payOrder.getChannelTradeNo(), amount, payOrder.getAmount(), reason);
         refund.setChannelRefundNo(channelRefundNo);
         refund.setStatus("REFUND_SUCCESS");
+        payRefundMapper.insert(refund);
         return refund;
     }
 }

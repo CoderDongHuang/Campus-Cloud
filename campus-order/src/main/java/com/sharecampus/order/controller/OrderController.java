@@ -9,6 +9,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.exception.ErrorCode;
+import com.sharecampus.common.security.UserContext;
 
 @RestController
 @RequestMapping("/api/v1/order")
@@ -20,7 +23,10 @@ public class OrderController {
 
     private Long userId() {
         String uid = request.getHeader("X-User-Id");
-        return uid != null && !uid.isEmpty() && !"null".equals(uid) ? Long.valueOf(uid) : null;
+        if (uid == null || uid.isEmpty() || "null".equals(uid)) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        return Long.valueOf(uid);
     }
     private Long tenantId() {
         String tid = request.getHeader("X-Tenant-Id");
@@ -34,7 +40,12 @@ public class OrderController {
 
     @GetMapping("/orders/{orderNo}")
     public Result<Map<String, Object>> detail(@PathVariable String orderNo) {
-        return Result.success(orderService.detail(orderNo));
+        return Result.success(orderService.detail(orderNo, userId(), UserContext.get().getUserType()));
+    }
+
+    @GetMapping("/internal/payment/{orderNo}")
+    public Result<Map<String, Object>> paymentInfo(@PathVariable String orderNo) {
+        return Result.success(orderService.paymentInfo(orderNo, userId()));
     }
 
     @GetMapping("/orders")
@@ -49,39 +60,48 @@ public class OrderController {
 
     @PutMapping("/orders/{orderNo}/cancel")
     public Result<Void> cancel(@PathVariable String orderNo, @RequestBody Map<String, String> body) {
-        orderService.cancel(orderNo, body.getOrDefault("reason", "用户取消"));
+        orderService.cancel(orderNo, body.getOrDefault("reason", "用户取消"), userId());
         return Result.success();
     }
 
     @PutMapping("/orders/{orderNo}/refund")
-    public Result<Void> refund(@PathVariable String orderNo) { orderService.applyRefund(orderNo); return Result.success(); }
+    public Result<Void> refund(@PathVariable String orderNo) { orderService.applyRefund(orderNo, userId()); return Result.success(); }
 
     // ===== 退款审核（运营端） =====
     @GetMapping("/admin/refunds")
     public Result<java.util.List<com.sharecampus.order.entity.OrderRefund>> pendingRefunds() {
+        requireRole("ADMIN");
         return Result.success(orderService.pendingRefunds());
     }
 
     @PutMapping("/admin/refunds/{refundId}/approve")
     public Result<Void> approveRefund(@PathVariable Long refundId) {
+        requireRole("ADMIN");
         orderService.approveRefund(refundId);
         return Result.success();
     }
 
     @PutMapping("/worker/orders/{orderNo}/accept")
-    public Result<Void> accept(@PathVariable String orderNo) { orderService.accept(orderNo, userId()); return Result.success(); }
+    public Result<Void> accept(@PathVariable String orderNo) { requireRole("WORKER"); orderService.accept(orderNo, userId()); return Result.success(); }
 
     @PutMapping("/worker/orders/{orderNo}/complete")
-    public Result<Void> complete(@PathVariable String orderNo) { orderService.complete(orderNo); return Result.success(); }
+    public Result<Void> complete(@PathVariable String orderNo) { requireRole("WORKER"); orderService.complete(orderNo, userId()); return Result.success(); }
+
+    private void requireRole(String role) {
+        if (UserContext.get() == null || !role.equals(UserContext.get().getUserType())) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
+    }
 
     @GetMapping("/stats/today")
-    public Result<Map<String, Object>> todayStats() { return Result.success(orderService.todayStats()); }
+    public Result<Map<String, Object>> todayStats() { requireRole("ADMIN"); return Result.success(orderService.todayStats()); }
 
     @GetMapping("/stats/trend")
-    public Result<Map<String, Object>> trend(@RequestParam(defaultValue = "week") String period) { return Result.success(orderService.trend(period)); }
+    public Result<Map<String, Object>> trend(@RequestParam(defaultValue = "week") String period) { requireRole("ADMIN"); return Result.success(orderService.trend(period)); }
 
     @GetMapping("/stats/worker-ranking")
     public Result<java.util.List<java.util.Map<String, Object>>> workerRanking() {
+        requireRole("ADMIN");
         return Result.success(orderService.workerRanking());
     }
 }

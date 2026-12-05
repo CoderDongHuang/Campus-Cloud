@@ -28,6 +28,9 @@ public class JwtTokenProvider {
 
     private SecretKey secretKey;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.data.redis.core.StringRedisTemplate redisTemplate;
+
     /** 无参构造器（用于单元测试或非Spring环境） */
     public JwtTokenProvider() {
         this.secret = DEFAULT_SECRET;
@@ -105,7 +108,11 @@ public class JwtTokenProvider {
     /** 验证 Token 是否有效（不抛异常即有效） */
     public boolean validateToken(String token) {
         try {
-            parseClaims(token);
+            Claims claims = parseClaims(token);
+            if (redisTemplate != null && claims.getId() != null
+                    && Boolean.TRUE.equals(redisTemplate.hasKey("token:blacklist:" + claims.getId()))) {
+                return false;
+            }
             return true;
         } catch (JwtException | IllegalArgumentException e) {
             log.debug("Token 校验失败: {}", e.getMessage());

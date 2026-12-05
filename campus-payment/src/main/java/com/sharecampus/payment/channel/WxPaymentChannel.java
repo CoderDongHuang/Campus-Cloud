@@ -29,7 +29,7 @@ import java.util.TreeMap;
  *   <li>商户私钥 (privateKey) — 申请证书时下载的 apiclient_key.pem</li>
  * </ul>
  *
- * <p><b>开发环境</b>：未配置商户资质时，自动降级为模拟支付（直接返回成功）。
+ * <p><b>开发环境</b>：使用独立的 MockPaymentChannel。
  * <p><b>生产环境</b>：配置 {@code campus.payment.wx.*} 后，对接真实微信支付 V3 API。
  *
  * <p>API 文档：<a href="https://pay.weixin.qq.com/wiki/doc/apiv3/">微信支付 V3 开发者文档</a>
@@ -76,18 +76,19 @@ public class WxPaymentChannel implements PaymentChannel {
 
     @Override
     public String pay(String payOrderNo, BigDecimal amount, String desc) {
-        // 未配置商户资质 → 降级为开发环境模拟
         if (!hasCredentials()) {
-            String tradeNo = "WXSIM" + IdUtil.getSnowflake().nextIdStr();
-            log.warn("[模拟支付] 微信商户未配置，生成模拟交易号: payOrderNo={}, amount={}, tradeNo={}",
-                    payOrderNo, amount, tradeNo);
-            return tradeNo;
+            throw new IllegalStateException("微信支付商户资质未完整配置");
         }
 
         // ===== 微信支付 V3 统一下单 (JSAPI) =====
         // POST https://api.mch.weixin.qq.com/v3/pay/transactions/jsapi
         String tradeNo = "WX" + IdUtil.getSnowflake().nextIdStr();
-        long amountInFen = amount.multiply(new BigDecimal(100)).longValue();
+        long amountInFen;
+        try {
+            amountInFen = amount.movePointRight(2).longValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("支付金额最多保留两位小数", e);
+        }
 
         // 构建请求体
         JSONObject reqBody = JSONUtil.createObj()
@@ -116,13 +117,18 @@ public class WxPaymentChannel implements PaymentChannel {
                 JSONObject result = JSONUtil.parseObj(resp.body());
                 // 返回 prepay_id 用于前端调起支付
                 String prepayId = result.getStr("prepay_id");
+                if (prepayId == null || prepayId.isBlank()) {
+                    throw new IllegalStateException("微信支付未返回 prepay_id");
+                }
                 log.info("微信支付下单成功: payOrderNo={}, tradeNo={}, prepay_id={}",
                         payOrderNo, tradeNo, prepayId);
             } else {
                 log.error("微信支付下单失败: status={}, body={}", resp.getStatus(), resp.body());
+                throw new IllegalStateException("微信支付下单失败，HTTP " + resp.getStatus());
             }
         } catch (Exception e) {
             log.error("微信支付下单异常: payOrderNo={}", payOrderNo, e);
+            throw new IllegalStateException("微信支付下单失败", e);
         }
         return tradeNo;
     }
@@ -131,10 +137,7 @@ public class WxPaymentChannel implements PaymentChannel {
 
     @Override
     public String query(String channelTradeNo) {
-        if (!hasCredentials()) {
-            log.info("[模拟查询] tradeNo={}", channelTradeNo);
-            return "SUCCESS";  // 开发环境直接返回成功
-        }
+        if (!hasCredentials()) throw new IllegalStateException("微信支付商户资质未完整配置");
 
         // ===== 微信支付 V3 订单查询 =====
         // GET https://api.mch.weixin.qq.com/v3/pay/transactions/out-trade-no/{outTradeNo}
@@ -161,18 +164,25 @@ public class WxPaymentChannel implements PaymentChannel {
     // ==================== 退款 ====================
 
     @Override
-    public String refund(String channelTradeNo, BigDecimal amount, String reason) {
+    public String refund(String channelTradeNo, BigDecimal amount, BigDecimal totalAmount, String reason) {
         if (!hasCredentials()) {
-            String refundNo = "WXREFSIM" + IdUtil.getSnowflake().nextIdStr();
-            log.warn("[模拟退款] 微信商户未配置: tradeNo={}, amount={}, refundNo={}",
-                    channelTradeNo, amount, refundNo);
-            return refundNo;
+            throw new IllegalStateException("微信支付商户资质未完整配置");
         }
 
         // ===== 微信支付 V3 退款申请 =====
         // POST https://api.mch.weixin.qq.com/v3/refund/domestic/refunds
         String refundNo = "WXREF" + IdUtil.getSnowflake().nextIdStr();
-        long amountInFen = amount.multiply(new BigDecimal(100)).longValue();
+        long amountInFen;
+        long totalAmountInFen;
+        try {
+            amountInFen = amount.movePointRight(2).longValueExact();
+            totalAmountInFen = totalAmount.movePointRight(2).longValueExact();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("退款金额最多保留两位小数", e);
+        }
+        if (amountInFen <= 0 || totalAmountInFen < amountInFen) {
+            throw new IllegalArgumentException("退款金额必须大于零且不能超过订单总金额");
+        }
 
         JSONObject reqBody = JSONUtil.createObj()
             .set("out_trade_no", channelTradeNo)    // 原支付订单号
@@ -180,7 +190,7 @@ public class WxPaymentChannel implements PaymentChannel {
             .set("reason", reason)
             .set("amount", JSONUtil.createObj()
                 .set("refund", amountInFen)
-                .set("total", amountInFen)           // 原订单总金额（生产环境需从数据库查实付金额）
+                .set("total", totalAmountInFen)
                 .set("currency", "CNY"));
 
         String uri = "/v3/refund/domestic/refunds";
@@ -217,19 +227,8 @@ public class WxPaymentChannel implements PaymentChannel {
         // 3. 用微信平台公钥验签 (RSA-SHA256)
 
         // V2 兼容验签（参数排序 + MD5/HMAC-SHA256）
-        if (apiV3Key == null || apiV3Key.isEmpty()) {
-            log.error("微信支付 APIv3 密钥未配置，无法验签");
-            return false;
-        }
-        String receivedSign = params.get("sign");
-        if (receivedSign == null) return false;
-
-        String calculatedSign = calculateV2Sign(params, apiV3Key);
-        boolean valid = calculatedSign.equalsIgnoreCase(receivedSign);
-        if (!valid) {
-            log.warn("微信支付回调验签失败: expected={}, received={}", calculatedSign, receivedSign);
-        }
-        return valid;
+        log.error("微信支付 V3 回调必须使用原始请求体及 Wechatpay 签名头验签，当前 Map 参数无法安全验签");
+        return false;
     }
 
     // ==================== 签名算法 ====================

@@ -2,7 +2,7 @@
 
 > 高校智慧后勤与生活服务平台 — 多租户 SaaS · 微服务 · 三端协同
 
-[![Java](https://img.shields.io/badge/Java-21-orange)](https://openjdk.org/projects/jdk/21/)
+[![Java](https://img.shields.io/badge/Java-17-orange)](https://openjdk.org/projects/jdk/17/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.5-green)](https://spring.io/projects/spring-boot)
 [![Spring Cloud](https://img.shields.io/badge/Spring%20Cloud-2023.0.1-blue)](https://spring.io/projects/spring-cloud)
 [![Vue](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js)](https://vuejs.org/)
@@ -37,7 +37,7 @@
 
 | 层级 | 技术 |
 |------|------|
-| 运行环境 | Java 21 LTS |
+| 运行环境 | Java 17 LTS |
 | 核心框架 | Spring Boot 3.2.5 · Spring Cloud 2023.0.1 · Spring Cloud Alibaba 2023.0.1.0 |
 | 服务治理 | Nacos 2.3（注册/配置）· Spring Cloud Gateway · OpenFeign · Sentinel |
 | 数据存储 | MySQL 8.0 · ShardingSphere-JDBC 5.4 · Redis 7.2 · Elasticsearch 8.11 · MongoDB 6.0 |
@@ -95,7 +95,7 @@ campus-cloud/
 
 ### 前置要求
 
-- JDK 21+ · Maven 3.9+ · Docker Desktop · pnpm 8+
+- JDK 17+ · Maven 3.9+ · Docker Desktop · pnpm 8+
 
 ### 1. 配置环境变量
 

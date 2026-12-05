@@ -32,7 +32,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     private static final List<String> whiteUrls = java.util.List.of(
         "/api/v1/auth/login", "/api/v1/auth/login/sms", "/api/v1/auth/register",
-        "/api/v1/auth/refresh", "/api/v1/auth/sms/send", "/api/v1/product/**",
+        "/api/v1/auth/refresh", "/api/v1/auth/sms/send",
         "/doc.html", "/v3/api-docs/**", "/ws/**", "/actuator/health"
     );
 
@@ -43,9 +43,18 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
+        exchange = exchange.mutate().request(request -> request.headers(headers -> {
+            headers.remove("X-Gateway-Key");
+            headers.remove("X-User-Id");
+            headers.remove("X-Tenant-Id");
+            headers.remove("X-User-Type");
+            headers.remove("X-Roles");
+        })).build();
 
         // 1. 白名单放行
         if (isWhiteUrl(path)) {
+            exchange = exchange.mutate().request(request -> request.headers(headers ->
+                    headers.set("X-Gateway-Key", "campus-cloud-gateway-2026"))).build();
             return chain.filter(exchange);
         }
 
@@ -66,13 +75,18 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             UserContext context = jwtTokenProvider.parseToken(token);
             log.info("JWT解析成功: userId={}, tenantId={}", context.getUserId(), context.getTenantId());
             exchange = exchange.mutate()
-                    .request(r -> r
-                            .header("X-Gateway-Key", "campus-cloud-gateway-2026")
-                            .header("X-User-Id", String.valueOf(context.getUserId()))
-                            .header("X-Tenant-Id", String.valueOf(context.getTenantId()))
-                            .header("X-User-Type", context.getUserType() != null ? context.getUserType() : "")
-                            .header("X-Roles", context.getRoles() != null ? String.join(",", context.getRoles()) : "")
-                    ).build();
+                    .request(r -> r.headers(headers -> {
+                        headers.remove("X-Gateway-Key");
+                        headers.remove("X-User-Id");
+                        headers.remove("X-Tenant-Id");
+                        headers.remove("X-User-Type");
+                        headers.remove("X-Roles");
+                        headers.set("X-Gateway-Key", "campus-cloud-gateway-2026");
+                        headers.set("X-User-Id", String.valueOf(context.getUserId()));
+                        headers.set("X-Tenant-Id", String.valueOf(context.getTenantId()));
+                        headers.set("X-User-Type", context.getUserType() != null ? context.getUserType() : "");
+                        headers.set("X-Roles", context.getRoles() != null ? String.join(",", context.getRoles()) : "");
+                    })).build();
         } catch (Exception e) {
             log.warn("Token 解析失败: {}", e.getMessage());
             return unauthorized(exchange, "Token 格式错误");
