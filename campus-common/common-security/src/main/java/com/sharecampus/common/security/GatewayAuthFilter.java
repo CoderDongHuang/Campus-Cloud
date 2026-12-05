@@ -29,7 +29,6 @@ public class GatewayAuthFilter implements Filter {
     /** 下游服务可公开访问的路径（不校验 Gateway Key） */
     private static final List<String> PUBLIC_PATHS = List.of(
             "/api/v1/auth/**",           // 登录/注册
-            "/api/v1/product/**",         // 商品浏览
             "/doc.html", "/v3/api-docs/**", "/webjars/**", "/swagger*/**",  // API文档
             "/actuator/health", "/actuator/info"  // 健康检查
     );

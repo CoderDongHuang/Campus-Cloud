@@ -28,28 +28,24 @@ onMounted(async () => {
         <div class="stat-card">
           <div class="stat-label">今日 GMV</div>
           <div class="stat-value">¥{{ (stats.todayGMV || 0).toLocaleString() }}</div>
-          <div class="stat-trend up">↑ 12.5%</div>
         </div>
       </el-col>
       <el-col :span="6">
         <div class="stat-card">
           <div class="stat-label">订单量</div>
           <div class="stat-value">{{ (stats.todayOrders || 0).toLocaleString() }} 单</div>
-          <div class="stat-trend up">↑ 8.3%</div>
         </div>
       </el-col>
       <el-col :span="6">
         <div class="stat-card">
           <div class="stat-label">支付转化率</div>
-          <div class="stat-value">86%</div>
-          <div class="stat-trend down">↓ 2.1%</div>
+          <div class="stat-value">—</div>
         </div>
       </el-col>
       <el-col :span="6">
         <div class="stat-card">
           <div class="stat-label">在线师傅</div>
-          <div class="stat-value">58 人</div>
-          <div class="stat-trend flat">持平</div>
+          <div class="stat-value">—</div>
         </div>
       </el-col>
     </el-row>

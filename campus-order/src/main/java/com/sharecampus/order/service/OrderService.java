@@ -18,6 +18,7 @@ import com.sharecampus.order.mapper.OrderLogMapper;
 import com.sharecampus.order.mapper.OrderMapper;
 import com.sharecampus.order.mapper.OrderRefundMapper;
 import com.sharecampus.order.mapper.OrderSnapshotMapper;
+import com.sharecampus.order.feign.ProductOrderClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -43,12 +44,41 @@ public class OrderService {
     private final OrderIdGenerator idGenerator;
     private final StringRedisTemplate redisTemplate;
     private final MqSender mqSender;
+    private final ProductOrderClient productOrderClient;
 
     /** 创建订单 */
     @Transactional
     public Order createOrder(Order order, Long userId, Long tenantId) {
-        // userId passed as parameter
-        // tenantId passed as parameter
+        if (userId == null || order.getSpuId() == null || order.getSkuId() == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        Map<String, Object> productData = productOrderClient
+                .detail(order.getSpuId(), "campus-cloud-gateway-2026").getData();
+        if (productData == null || !(productData.get("skus") instanceof List<?> skus)) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        Object spuData = productData.get("spu");
+        if (!(spuData instanceof Map<?, ?> spu) || !"1".equals(String.valueOf(spu.get("status")))) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        Map<?, ?> selectedSku = null;
+        for (Object sku : skus) {
+            if (sku instanceof Map<?, ?> skuData
+                    && order.getSkuId().toString().equals(String.valueOf(skuData.get("id")))) {
+                selectedSku = skuData;
+                break;
+            }
+        }
+        if (selectedSku == null || selectedSku.get("price") == null) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        BigDecimal price = new BigDecimal(selectedSku.get("price").toString());
+        if (selectedSku.get("stock") instanceof Number stock && stock.intValue() <= 0) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        order.setOriginalAmount(price);
+        order.setDiscountAmount(BigDecimal.ZERO);
+        order.setActualAmount(price);
         long orderId = idGenerator.nextId();
         String orderNo = idGenerator.nextOrderNo();
 
@@ -83,7 +113,7 @@ public class OrderService {
         String from = order.getStatus();
         order.pay();
         order.setUpdateTime(java.time.LocalDateTime.now());
-        updateStatus(orderNo, order);
+        updateStatus(orderNo, from, order);
         saveLog(order, from, "支付成功");
         redisTemplate.delete("order:detail:" + orderNo);
         // 通知下游：订单创建/支付完成
@@ -103,22 +133,27 @@ public class OrderService {
         com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Order> uw =
             new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<>();
         uw.eq(Order::getOrderNo, orderNo)
+          .eq(Order::getStatus, from)
           .set(Order::getStatus, order.getStatus())
           .set(Order::getWorkerId, workerId)
+          .set(Order::getAcceptedTime, order.getAcceptedTime())
           .set(Order::getUpdateTime, order.getUpdateTime());
-        orderMapper.update(null, uw);
+        ensureUpdated(orderMapper.update(null, uw));
         saveLog(order, from, "师傅接单, workerId=" + workerId);
         redisTemplate.delete("order:detail:" + orderNo);
     }
 
     /** 完成服务 */
     @Transactional
-    public void complete(String orderNo) {
+    public void complete(String orderNo, Long workerId) {
         Order order = getByOrderNo(orderNo);
+        if (!workerId.equals(order.getWorkerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
         String from = order.getStatus();
         order.complete();
         order.setUpdateTime(java.time.LocalDateTime.now());
-        updateStatus(orderNo, order);
+        updateStatus(orderNo, from, order);
         saveLog(order, from, "服务完成");
         redisTemplate.delete("order:detail:" + orderNo);
         String settleData = order.getOrderId() + ":" + orderNo + ":" +
@@ -132,24 +167,26 @@ public class OrderService {
 
     /** 取消订单 */
     @Transactional
-    public void cancel(String orderNo, String reason) {
+    public void cancel(String orderNo, String reason, Long userId) {
         Order order = getByOrderNo(orderNo);
+        requireOrderOwner(order, userId);
         String from = order.getStatus();
         order.cancel(reason);
         order.setUpdateTime(java.time.LocalDateTime.now());
-        updateStatus(orderNo, order);
+        updateStatus(orderNo, from, order);
         saveLog(order, from, "取消: " + (reason != null ? reason : "用户取消"));
         redisTemplate.delete("order:detail:" + orderNo);
     }
 
     /** 申请退款 */
     @Transactional
-    public void applyRefund(String orderNo) {
+    public void applyRefund(String orderNo, Long userId) {
         Order order = getByOrderNo(orderNo);
+        requireOrderOwner(order, userId);
         String fromStatus = order.getStatus();
         order.applyRefund();
         order.setUpdateTime(java.time.LocalDateTime.now());
-        updateStatus(orderNo, order);
+        updateStatus(orderNo, fromStatus, order);
         // 创建退款单
         OrderRefund refund = new OrderRefund();
         refund.setRefundId(idGenerator.nextId());
@@ -177,16 +214,21 @@ public class OrderService {
     @Transactional
     public void approveRefund(Long refundId) {
         OrderRefund refund = refundMapper.selectById(refundId);
-        if (refund == null || !"PENDING".equals(refund.getStatus())) return;
-        refund.setStatus("APPROVED");
-        refund.setAuditTime(java.time.LocalDateTime.now());
-        refundMapper.updateById(refund);
+        if (refund == null || !"PENDING".equals(refund.getStatus())) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        int changed = refundMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<OrderRefund>()
+                .eq(OrderRefund::getRefundId, refundId)
+                .eq(OrderRefund::getStatus, "PENDING")
+                .set(OrderRefund::getStatus, "APPROVED")
+                .set(OrderRefund::getAuditTime, java.time.LocalDateTime.now()));
+        ensureUpdated(changed);
         // 更新订单状态为已退款
         Order order = getByOrderNo(refund.getOrderNo());
         String from = order.getStatus();
         order.setStatus("REFUNDED");
         order.setUpdateTime(java.time.LocalDateTime.now());
-        updateStatus(refund.getOrderNo(), order);
+        updateStatus(refund.getOrderNo(), from, order);
         saveLog(order, from, "退款审核通过");
     }
 
@@ -201,29 +243,50 @@ public class OrderService {
         log.setOrderNo(order.getOrderNo());
         log.setFromStatus(fromStatus);
         log.setToStatus(order.getStatus());
+        log.setOperatorId(UserContext.currentUserId());
         log.setRemark(remark);
         log.setCreateTime(java.time.LocalDateTime.now());
         logMapper.insert(log);
     }
 
     /** 精准更新状态（避开分片键，避免 ShardingSphere 拒绝） */
-    private void updateStatus(String orderNo, Order order) {
+    private void updateStatus(String orderNo, String expectedStatus, Order order) {
         com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Order> uw =
             new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<>();
         uw.eq(Order::getOrderNo, orderNo)
+          .eq(Order::getStatus, expectedStatus)
           .set(Order::getStatus, order.getStatus())
+          .set(Order::getPaidTime, order.getPaidTime())
+          .set(Order::getCancelTime, order.getCancelTime())
+          .set(Order::getCancelReason, order.getCancelReason())
+          .set(Order::getCompleteTime, order.getCompleteTime())
           .set(Order::getUpdateTime, order.getUpdateTime());
-        orderMapper.update(null, uw);
+        ensureUpdated(orderMapper.update(null, uw));
+    }
+
+    private void ensureUpdated(int changed) {
+        if (changed == 0) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+    }
+
+    private void requireOrderOwner(Order order, Long userId) {
+        if (userId == null || !userId.equals(order.getUserId())) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
     }
 
     /** 订单详情（缓存优先） */
-    public Map<String, Object> detail(String orderNo) {
+    public Map<String, Object> detail(String orderNo, Long userId, String userType) {
+        Order order = getByOrderNo(orderNo);
+        if (userId == null || (!userId.equals(order.getUserId())
+                && !userId.equals(order.getWorkerId())
+                && !"ADMIN".equals(userType))) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
         String cacheKey = "order:detail:" + orderNo;
         String cached = redisTemplate.opsForValue().get(cacheKey);
         if (cached != null) {
             return JSONUtil.toBean(cached, Map.class);
         }
-        Order order = getByOrderNo(orderNo);
         OrderSnapshot snapshot = getSnapshot(orderNo);
         Map<String, Object> result = new HashMap<>();
         result.put("order", order);
@@ -232,8 +295,21 @@ public class OrderService {
         return result;
     }
 
+    public Map<String, Object> paymentInfo(String orderNo, Long userId) {
+        Order order = getByOrderNo(orderNo);
+        requireOrderOwner(order, userId);
+        if (!"PENDING_PAY".equals(order.getStatus())) {
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        return Map.of("orderId", order.getOrderId(), "orderNo", order.getOrderNo(),
+                "amount", order.getActualAmount(), "userId", order.getUserId());
+    }
+
     /** 我的订单列表 */
     public List<Order> myOrders(String status, int page, int size, Long userId) {
+        if (userId == null || page < 1 || size < 1 || size > 100) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
         LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()
                 .eq(Order::getUserId, userId)
                 .eq(status != null && !status.isEmpty(), Order::getStatus, status)
@@ -273,8 +349,12 @@ public class OrderService {
     }
 
     private void cacheOrderDetail(Order order) {
+        OrderSnapshot snapshot = getSnapshot(order.getOrderNo());
+        Map<String, Object> detail = new HashMap<>();
+        detail.put("order", order);
+        detail.put("snapshot", snapshot != null ? JSONUtil.parseObj(snapshot.getSnapshotData()) : null);
         redisTemplate.opsForValue().set("order:detail:" + order.getOrderNo(),
-                JSONUtil.toJsonStr(Map.of("order", order)),
+                JSONUtil.toJsonStr(detail),
                 Duration.ofMinutes(30));
     }
 
@@ -292,7 +372,7 @@ public class OrderService {
         );
         for (Order order : timeoutOrders) {
             try {
-                cancel(order.getOrderNo(), "超时未支付自动取消");
+                cancel(order.getOrderNo(), "超时未支付自动取消", order.getUserId());
                 log.info("超时订单自动取消: orderNo={}", order.getOrderNo());
             } catch (Exception e) {
                 log.error("自动取消失败: orderNo={}", order.getOrderNo(), e);
@@ -310,12 +390,20 @@ public class OrderService {
     public Map<String, Object> todayStats() {
         Long count = orderMapper.selectCount(new LambdaQueryWrapper<Order>()
                 .ge(Order::getCreateTime, java.time.LocalDate.now()));
-        return Map.of("todayOrders", count, "todayGMV", 0);
+        java.time.LocalDate today = java.time.LocalDate.now();
+        BigDecimal gmv = orderMapper.todayGmv(today.atStartOfDay(), today.plusDays(1).atStartOfDay());
+        return Map.of("todayOrders", count, "todayGMV", gmv);
     }
 
     public Map<String, Object> trend(String period) {
-        return Map.of("period", period,
-                "labels", new String[]{"Mon","Tue","Wed","Thu","Fri","Sat","Sun"},
-                "values", new int[]{120,145,132,168,155,200,180});
+        int days = switch (period) {
+            case "month" -> 30;
+            case "quarter" -> 90;
+            default -> 7;
+        };
+        LocalDateTime end = LocalDateTime.now().plusDays(1).toLocalDate().atStartOfDay();
+        LocalDateTime start = end.minusDays(days);
+        List<Map<String, Object>> data = orderMapper.completedTrend(start, end);
+        return Map.of("period", period, "data", data);
     }
 }

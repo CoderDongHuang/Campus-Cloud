@@ -29,7 +29,7 @@ public class MockPaymentChannel implements PaymentChannel {
     }
 
     @Override
-    public String refund(String channelTradeNo, BigDecimal amount, String reason) {
+    public String refund(String channelTradeNo, BigDecimal amount, BigDecimal totalAmount, String reason) {
         String refundNo = "REF" + IdUtil.getSnowflake().nextIdStr();
         log.info("Mock退款: tradeNo={}, amount={}, refundNo={}", channelTradeNo, amount, refundNo);
         return refundNo;

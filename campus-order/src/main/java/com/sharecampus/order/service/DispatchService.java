@@ -8,12 +8,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * 智能派单服务
  * <p>
- * 按技能匹配(40%) + 当前负载(25%) + 距离(20%) + 评分(15%) 综合打分，
+ * 按技能匹配(40%) + 当前负载(25%) + 距离(15%) + 评分(20%) 综合打分，
  * 选出最优师傅。
  */
 @Slf4j
@@ -51,7 +50,7 @@ public class DispatchService {
             Long workerId = e.getKey();
             String skills = e.getValue();
 
-            // 技能匹配度 (40%)
+            // 候选列表的技能标签按逗号、分号或空格分隔，SPU ID 必须精确匹配。
             double skillScore = calcSkillMatch(order.getSpuId() != null ? String.valueOf(order.getSpuId()) : "", skills);
 
             // 负载得分 (25%) — 负载越低越好
@@ -59,11 +58,11 @@ public class DispatchService {
             double loadScore = maxLoad > 0 ? 1.0 - (double) load / (maxLoad + 1) : 1.0;
 
             // 评分得分 (20%) — 如果无评分数据则给默认
-            double rating = workerRatings.getOrDefault(workerId, 4.0);
+            double rating = workerRatings.getOrDefault(workerId, 0.0);
             double ratingScore = rating / 5.0;
 
-            // 距离得分 (15%) — 简化处理，默认中等
-            double distanceScore = 0.8;
+            // 距离暂时没有师傅位置和服务地址坐标，采用中性分且不假称距离最优。
+            double distanceScore = 0.5;
 
             double total = skillScore * 0.40 + loadScore * 0.25 + ratingScore * 0.20 + distanceScore * 0.15;
             scores.add(new WorkerScore(workerId, total));
@@ -81,9 +80,10 @@ public class DispatchService {
 
     /** 简单技能匹配：检查技能标签中是否包含SPU关键词 */
     private double calcSkillMatch(String spuId, String skills) {
-        if (skills == null || skills.isEmpty()) return 0.6; // 无技能数据给及格分
-        if (skills.contains("ALL") || skills.contains("全品类")) return 1.0;
-        return skills.length() > 2 ? 0.8 : 0.6;
+        if (skills == null || skills.isBlank()) return 0.0;
+        return java.util.Arrays.stream(skills.split("[,;\\s]+"))
+                .anyMatch(skill -> "ALL".equalsIgnoreCase(skill) || "全品类".equals(skill)
+                        || skill.equals(spuId)) ? 1.0 : 0.0;
     }
 
     private record WorkerScore(Long workerId, double score) {}

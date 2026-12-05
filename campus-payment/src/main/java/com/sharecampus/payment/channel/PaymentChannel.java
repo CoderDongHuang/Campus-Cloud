@@ -11,7 +11,7 @@ public interface PaymentChannel {
     /** 查询支付状态 */
     String query(String channelTradeNo);
     /** 退款 */
-    String refund(String channelTradeNo, BigDecimal amount, String reason);
+    String refund(String channelTradeNo, BigDecimal amount, BigDecimal totalAmount, String reason);
     /** 回调验签 */
     boolean verifyCallback(Map<String, String> params);
 }
