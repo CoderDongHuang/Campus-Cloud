@@ -21,6 +21,16 @@ public class OrderController {
     private final OrderService orderService;
     private final HttpServletRequest request;
 
+    @GetMapping("/internal/completed-tenants")
+    public Result<List<Long>> completedTenants() {
+        return Result.success(orderService.completedTenants());
+    }
+
+    @GetMapping("/internal/completed-orders")
+    public Result<List<Map<String, Object>>> completedOrders(@RequestParam(defaultValue = "0") long afterId) {
+        return Result.success(orderService.completedOrders(afterId));
+    }
+
     private Long userId() {
         String uid = request.getHeader("X-User-Id");
         if (uid == null || uid.isEmpty() || "null".equals(uid)) {
@@ -138,8 +148,9 @@ public class OrderController {
     @GetMapping("/stats/tenant-today")
     public Result<Long> tenantToday(@RequestParam Long tenantId) {
         requireRole("ADMIN");
-        if (!java.util.Objects.equals(tenantId, com.sharecampus.common.security.AccessGuard.tenantId())) throw new BizException(ErrorCode.FORBIDDEN);
-        return Result.success(((Number) orderService.todayStats().get("todayOrders")).longValue());
+        long currentTenant = com.sharecampus.common.security.AccessGuard.tenantId();
+        if (currentTenant != 0 && !java.util.Objects.equals(tenantId, currentTenant)) throw new BizException(ErrorCode.FORBIDDEN);
+        return Result.success(orderService.todayOrderCount(tenantId));
     }
 
     @GetMapping("/stats/today")

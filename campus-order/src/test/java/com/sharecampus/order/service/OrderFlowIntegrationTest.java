@@ -34,7 +34,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -68,6 +68,7 @@ class OrderFlowIntegrationTest {
         @Bean com.sharecampus.common.mq.MqSender sender() { return mock(com.sharecampus.common.mq.MqSender.class); }
     }
     @Autowired OrderService service;
+    @Autowired AftercareService aftercare;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.sharecampus.order.feign.TenantPolicyClient policy;
     @Autowired com.sharecampus.order.feign.ProductOrderClient product;
@@ -114,6 +115,86 @@ class OrderFlowIntegrationTest {
         service.confirm("ORD-1",7L); service.confirm("ORD-1",7L);
         assertEquals("COMPLETED",service.getByOrderNo("ORD-1").getStatus());
         verify(sender,times(1)).send(eq("settlement.exchange"),anyString(),any());
+    }
+
+    @Test void aftercareSupportsReworkConfirmationAndAppealWithHistory() {
+        seed("COMPLETED");
+        var row = aftercare.create("ORD-1", "REWORK", "修复后再次故障", "request-1234567890");
+        assertEquals(row.getId(), aftercare.create("ORD-1", "REWORK", "修复后再次故障", "request-1234567890").getId());
+        identity(10L, 3L, "ADMIN");
+        aftercare.handle(row.getId(), "ACCEPT", "安排原师傅返修", 9L);
+        identity(9L, 3L, "WORKER");
+        aftercare.handle(row.getId(), "SUBMIT", "已更换配件并完成检查", null);
+        identity(7L, 3L, "STUDENT");
+        aftercare.handle(row.getId(), "CONFIRM", "已确认修复", null);
+        aftercare.handle(row.getId(), "APPEAL", "仍有间歇故障", null);
+        var detail = aftercare.detail(row.getId());
+        assertEquals("APPEALED", ((AftercareCase) detail.get("case")).getStatus());
+        assertEquals(5, ((List<?>) detail.get("logs")).size());
+        assertEquals("COMPLETED", service.reviewInfo(1L, 7L).getStatus());
+    }
+
+    @Test void aftercareEnforcesStatusTenantOwnerAndRole() {
+        seed("WAIT_CONFIRM");
+        assertThrows(BizException.class, () -> aftercare.create("ORD-1", "COMPLAINT", "问题说明", "request-1234567890"));
+        jdbc.update("UPDATE t_order SET status='COMPLETED'");
+        var row = aftercare.create("ORD-1", "COMPLAINT", "问题说明", "request-1234567890");
+        assertThrows(BizException.class, () -> aftercare.create("ORD-1", "REWORK", "重复申请", "request-9876543210"));
+        assertThrows(BizException.class, () -> aftercare.handle(row.getId(), "ACCEPT", "越权受理", 9L));
+        identity(8L, 3L, "STUDENT");
+        assertTrue(aftercare.list(null, 1).isEmpty());
+        assertThrows(BizException.class, () -> aftercare.detail(row.getId()));
+        identity(7L, 4L, "ADMIN");
+        assertTrue(aftercare.list(null, 1).isEmpty());
+        assertThrows(BizException.class, () -> aftercare.handle(row.getId(), "REJECT", "跨学校操作", null));
+    }
+
+    @Test void complaintRejectionAllowsStudentAppealAndRecordsReason() {
+        seed("COMPLETED");
+        var row = aftercare.create("ORD-1", "COMPLAINT", "服务质量问题", "request-1234567890");
+        identity(10L, 3L, "ADMIN");
+        aftercare.handle(row.getId(), "REJECT", "请补充情况", null);
+        identity(7L, 3L, "STUDENT");
+        aftercare.handle(row.getId(), "APPEAL", "补充完整问题经过", null);
+        assertEquals(1, aftercare.list("ORD-1", 1).get(0).getAppealCount());
+    }
+
+    @Test void completedOrderScanUsesCursorAndTenantBoundary() {
+        seed("COMPLETED");
+        assertEquals(1, service.completedOrders(0).size());
+        assertTrue(service.completedOrders(1).isEmpty());
+        identity(7L, 4L, "ADMIN");
+        assertTrue(service.completedOrders(0).isEmpty());
+        assertEquals(List.of(3L), service.completedTenants());
+    }
+
+    @Test void tenantOrderUsageCountsOnlyRequestedTenant() {
+        seed("COMPLETED");
+        jdbc.update("INSERT INTO t_order (order_id,tenant_id,order_no,user_id,spu_id,sku_id,status,actual_amount,create_time) VALUES (2,4,'OTHER-TODAY',8,1,2,'COMPLETED',12.50,CURRENT_TIMESTAMP)");
+        jdbc.update("UPDATE t_order SET create_time=? WHERE order_id IN (1,2)", LocalDateTime.now());
+        assertEquals(1L, service.todayOrderCount(3L));
+        assertEquals(1L, service.todayOrderCount(4L));
+    }
+
+    @Test void simultaneousAftercareRequestsCreateOneActiveCase() throws Exception {
+        seed("COMPLETED");
+        var executor = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            var requests = new ArrayList<Future<Boolean>>();
+            for (int index = 0; index < 2; index++) {
+                String requestId = "parallel-request-" + index;
+                requests.add(executor.submit(() -> {
+                    identity(7L, 3L, "STUDENT");
+                    try { start.await(); aftercare.create("ORD-1", "REWORK", "并发申请", requestId); return true; }
+                    catch (BizException expected) { return false; }
+                    finally { UserContext.clear(); }
+                }));
+            }
+            start.countDown();
+            assertNotEquals(requests.get(0).get(15, TimeUnit.SECONDS), requests.get(1).get(15, TimeUnit.SECONDS));
+            assertEquals(1, aftercare.list("ORD-1", 1).size());
+        } finally { executor.shutdownNow(); }
     }
     @Test void anotherStudentCannotConfirmAndPaidOrderCannotCancel() {
         seed("WAIT_CONFIRM");

@@ -22,19 +22,33 @@ public class ReconciliationService {
     private final SettlementOrderMapper settlements;
     private final PaymentReconciliationClient payment;
     private final JdbcTemplate jdbc;
+    private final com.sharecampus.settlement.feign.CompletedOrderClient orders;
+    private final SettlementService settlementService;
 
     @Scheduled(cron = "0 0 4 * * *", zone = "Asia/Shanghai")
     @com.xxl.job.core.handler.annotation.XxlJob("reconciliationCheck")
     public void reconciliationCheck() {
-        for (Long tenant : settlements.reconciliationTenants()) {
+        var tenants = new java.util.HashSet<>(settlements.reconciliationTenants());
+        var response = orders.tenants();
+        if (response == null || response.getCode() != 200 || response.getData() == null) {
+            throw new IllegalStateException("已完成订单租户查询失败");
+        }
+        tenants.addAll(response.getData());
+        boolean tenantFailed = false;
+        for (Long tenant : tenants) {
             MqMessage context = MqMessage.of("reconciliation", "");
             context.setTenantId(tenant);
             try { context.withTenant(this::checkCurrentTenant); }
-            catch (RuntimeException failure) { log.error("租户对账失败 tenant={}", tenant, failure); }
+            catch (RuntimeException failure) {
+                tenantFailed = true;
+                log.error("租户对账失败 tenant={}", tenant, failure);
+            }
         }
+        if (tenantFailed) throw new IllegalStateException("至少一个租户对账失败，等待后续重试");
     }
 
     public void checkCurrentTenant() {
+        repairMissingSettlements();
         for (var settlement : settlements.selectList(null)) {
             String detail = "";
             try {
@@ -53,10 +67,46 @@ public class ReconciliationService {
             } catch (RuntimeException failure) {
                 detail = "支付证据查询失败，等待重查";
             }
-            jdbc.update("INSERT INTO reconciliation_issue (tenant_id, order_no, status, detail) VALUES (?, ?, ?, ?) "
-                            + "ON DUPLICATE KEY UPDATE status = VALUES(status), detail = VALUES(detail), checked_at = CURRENT_TIMESTAMP",
-                    AccessGuard.tenantId(), settlement.getOrderNo(), detail.isEmpty() ? "RESOLVED" : "OPEN", detail);
+            saveIssue(settlement.getOrderNo(), detail.isEmpty() ? "RESOLVED" : "OPEN", detail);
         }
+    }
+
+    private void repairMissingSettlements() {
+        long afterId = 0;
+        while (true) {
+            var response = orders.completed(afterId);
+            if (response == null || response.getCode() != 200 || response.getData() == null) {
+                throw new IllegalStateException("已完成订单扫描失败，等待重试");
+            }
+            var page = response.getData();
+            if (page.isEmpty()) return;
+            for (var order : page) {
+                if (order.orderId() == null || order.orderId() <= afterId) throw new IllegalStateException("订单扫描游标无效");
+                afterId = order.orderId();
+                if (settlements.selectCount(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.sharecampus.settlement.entity.SettlementOrder>()
+                        .eq(com.sharecampus.settlement.entity.SettlementOrder::getOrderId, order.orderId())) > 0) continue;
+                saveIssue(order.orderNo(), "OPEN", "已完成订单缺失分账单");
+                try {
+                    var evidence = payment.evidence(order.orderNo());
+                    if (evidence == null || evidence.getCode() != 200 || evidence.getData() == null) continue;
+                    var proof = evidence.getData();
+                    if (!"PAY_SUCCESS".equals(proof.get("status")) || !"SUCCESS".equals(proof.get("channelStatus"))
+                            || order.actualAmount() == null || proof.get("amount") == null
+                            || order.actualAmount().compareTo(new BigDecimal(proof.get("amount").toString())) != 0
+                            || order.workerId() == null || order.workerId() <= 0) continue;
+                    settlementService.createSettlement(order.orderId(), order.orderNo(), order.workerId(),
+                            order.actualAmount(), order.categoryId());
+                } catch (RuntimeException failure) {
+                    log.warn("缺失分账单等待补建 orderNo={}", order.orderNo(), failure);
+                }
+            }
+        }
+    }
+
+    private void saveIssue(String orderNo, String status, String detail) {
+        jdbc.update("INSERT INTO reconciliation_issue (tenant_id, order_no, status, detail) VALUES (?, ?, ?, ?) "
+                        + "ON DUPLICATE KEY UPDATE status = VALUES(status), detail = VALUES(detail), checked_at = CURRENT_TIMESTAMP",
+                AccessGuard.tenantId(), orderNo, status, detail);
     }
 
     public List<Map<String, Object>> issues() {

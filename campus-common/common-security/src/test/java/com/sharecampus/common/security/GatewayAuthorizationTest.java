@@ -54,4 +54,24 @@ class GatewayAuthorizationTest {
         new UserContextFilter().doFilter(request, new MockHttpServletResponse(), (req, res) -> assertNull(UserContext.get()));
         assertNull(UserContext.get());
     }
+
+    @Test void configuredSharedKeyIsUsedByFiltersAndFeign() throws Exception {
+        String key = "test-configured-shared-key";
+        var request = new MockHttpServletRequest("GET", "/api/v1/order/internal/state/ORD");
+        request.addHeader("X-Gateway-Key", key);
+        request.addHeader("X-Tenant-Id", "3");
+        new UserContextFilter(key).doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+            assertEquals(3L, AccessGuard.tenantId());
+            new GatewayAuthFilter(key).doFilter(req, res, (innerReq, innerRes) -> assertEquals(3L, AccessGuard.tenantId()));
+        });
+        var template = new feign.RequestTemplate();
+        template.header("X-Gateway-Key", GatewayAuthFilter.GATEWAY_KEY_VALUE);
+        new FeignIdentityConfiguration().serviceIdentityInterceptor(key).apply(template);
+        assertEquals(java.util.List.of(key), new java.util.ArrayList<>(template.headers().get("X-Gateway-Key")));
+        request.removeHeader("X-Gateway-Key");
+        request.addHeader("X-Gateway-Key", GatewayAuthFilter.GATEWAY_KEY_VALUE);
+        var response = new MockHttpServletResponse();
+        new GatewayAuthFilter(key).doFilter(request, response, mock(FilterChain.class));
+        assertEquals(401, response.getStatus());
+    }
 }

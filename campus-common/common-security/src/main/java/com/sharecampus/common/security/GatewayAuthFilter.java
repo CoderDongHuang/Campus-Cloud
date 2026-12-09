@@ -23,6 +23,14 @@ public class GatewayAuthFilter implements Filter {
     /** Gateway 与下游服务之间的共享密钥 */
     static final String GATEWAY_KEY_HEADER = "X-Gateway-Key";
     static final String GATEWAY_KEY_VALUE = "campus-cloud-gateway-2026";
+    private final String gatewayKey;
+
+    public GatewayAuthFilter() { this(GATEWAY_KEY_VALUE); }
+
+    public GatewayAuthFilter(String gatewayKey) {
+        if (gatewayKey == null || gatewayKey.isBlank()) throw new IllegalArgumentException("网关共享密钥不能为空");
+        this.gatewayKey = gatewayKey;
+    }
 
     private static final AntPathMatcher pathMatcher = new AntPathMatcher();
 
@@ -46,8 +54,8 @@ public class GatewayAuthFilter implements Filter {
         }
 
         // 非公开路径必须带网关密钥
-        String gatewayKey = httpRequest.getHeader(GATEWAY_KEY_HEADER);
-        if (!GATEWAY_KEY_VALUE.equals(gatewayKey)) {
+        String suppliedKey = httpRequest.getHeader(GATEWAY_KEY_HEADER);
+        if (!gatewayKey.equals(suppliedKey)) {
             log.warn("拒绝非Gateway请求: path={}, ip={}", path, httpRequest.getRemoteAddr());
             HttpServletResponse httpResponse = (HttpServletResponse) response;
             httpResponse.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

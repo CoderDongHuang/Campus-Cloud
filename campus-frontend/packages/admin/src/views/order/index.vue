@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import AftercarePanel from '@shared/components/AftercarePanel.vue'
 
 const orders = ref<any[]>([])
 const refunds = ref<any[]>([])
@@ -57,6 +58,7 @@ onMounted(fetchOrders)
 <template>
   <div>
     <div class="page-header"><h2>订单管理</h2></div>
+    <AftercarePanel />
 
     <!-- 退款审核区 -->
     <el-card v-if="refunds.length" header="⏳ 待审核退款" style="margin-bottom:20px">

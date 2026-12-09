@@ -13,6 +13,15 @@ import java.util.Map;
 @Mapper
 public interface OrderMapper extends BaseMapper<Order> {
 
+    @com.baomidou.mybatisplus.annotation.InterceptorIgnore(tenantLine = "true")
+    @Select("SELECT DISTINCT tenant_id FROM t_order WHERE status = 'COMPLETED'")
+    List<Long> completedTenants();
+
+    @com.baomidou.mybatisplus.annotation.InterceptorIgnore(tenantLine = "true")
+    @Select("SELECT COUNT(*) FROM t_order WHERE tenant_id = #{tenantId} AND create_time >= #{startTime} AND create_time < #{endTime}")
+    Long todayOrderCountForTenant(@Param("tenantId") long tenantId, @Param("startTime") LocalDateTime startTime,
+                                  @Param("endTime") LocalDateTime endTime);
+
     @org.apache.ibatis.annotations.Insert("INSERT INTO tenant_operation_guard (tenant_id, operation_key) VALUES (#{tenantId}, 'ORDER_MONTH') ON DUPLICATE KEY UPDATE operation_key = tenant_operation_guard.operation_key")
     int ensureQuotaGuard(@Param("tenantId") long tenantId);
 

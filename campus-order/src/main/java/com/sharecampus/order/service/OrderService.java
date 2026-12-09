@@ -36,6 +36,8 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class OrderService {
+    @org.springframework.beans.factory.annotation.Value("${campus.gateway.shared-key:${CAMPUS_GATEWAY_SHARED_KEY:campus-cloud-gateway-2026}}")
+    private String gatewayKey = "campus-cloud-gateway-2026";
     private final com.sharecampus.order.feign.TenantPolicyClient tenantPolicyClient;
 
     private final OrderMapper orderMapper;
@@ -50,6 +52,34 @@ public class OrderService {
     private final com.sharecampus.order.feign.CouponOrderClient couponClient;
     private final com.sharecampus.order.feign.UserOrderClient userOrderClient;
     private final com.sharecampus.order.feign.PaymentRefundClient paymentRefundClient;
+
+    public List<Long> completedTenants() {
+        return orderMapper.completedTenants();
+    }
+
+    public List<Map<String, Object>> completedOrders(long afterId) {
+        if (afterId < 0) throw new BizException(ErrorCode.PARAM_ERROR);
+        return orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .eq(Order::getStatus, "COMPLETED").gt(Order::getOrderId, afterId)
+                .orderByAsc(Order::getOrderId).last("LIMIT 100")).stream().map(order -> {
+                    Map<String, Object> row = new HashMap<>();
+                    row.put("orderId", order.getOrderId());
+                    row.put("orderNo", order.getOrderNo());
+                    row.put("workerId", order.getWorkerId());
+                    row.put("actualAmount", order.getActualAmount());
+                    row.put("categoryId", settlementCategory(order.getOrderNo()));
+                    return row;
+                }).toList();
+    }
+
+    private Long settlementCategory(String orderNo) {
+        OrderSnapshot snapshot = getSnapshot(orderNo);
+        if (snapshot != null) {
+            var service = JSONUtil.parseObj(snapshot.getSnapshotData()).getJSONObject("service");
+            if (service != null && service.getLong("categoryId") != null) return service.getLong("categoryId");
+        }
+        return 1L;
+    }
 
     /** 创建订单 */
     @Transactional
@@ -86,7 +116,7 @@ public class OrderService {
         order.setAppointmentTime(input.getAppointmentTime());
         order.setCouponId(input.getCouponId());
         Map<String, Object> productData = productOrderClient
-                .detail(order.getSpuId(), "campus-cloud-gateway-2026").getData();
+                .detail(order.getSpuId(), gatewayKey).getData();
         if (productData == null || !(productData.get("skus") instanceof List<?> skus)) {
             throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
         }
@@ -266,13 +296,7 @@ public class OrderService {
         updateStatus(orderNo, "WAIT_CONFIRM", order);
         saveLog(order, "WAIT_CONFIRM", "学生验收通过");
         invalidateDetail(orderNo);
-        OrderSnapshot snapshot = getSnapshot(orderNo);
-        Long categoryId = 1L;
-        if (snapshot != null) {
-            var data = JSONUtil.parseObj(snapshot.getSnapshotData());
-            var service = data.getJSONObject("service");
-            if (service != null && service.getLong("categoryId") != null) categoryId = service.getLong("categoryId");
-        }
+        Long categoryId = settlementCategory(orderNo);
         String settleData = order.getOrderId() + ":" + orderNo + ":" +
                 (order.getWorkerId() != null ? order.getWorkerId() : "0") + ":" +
                 order.getActualAmount() + ":" + categoryId;
@@ -571,6 +595,11 @@ public class OrderService {
         java.time.LocalDate today = java.time.LocalDate.now();
         BigDecimal gmv = orderMapper.todayGmv(today.atStartOfDay(), today.plusDays(1).atStartOfDay());
         return Map.of("todayOrders", count, "todayGMV", gmv);
+    }
+
+    public long todayOrderCount(long tenantId) {
+        java.time.LocalDate today = java.time.LocalDate.now();
+        return orderMapper.todayOrderCountForTenant(tenantId, today.atStartOfDay(), today.plusDays(1).atStartOfDay());
     }
 
     public Map<String, Object> trend(String period) {

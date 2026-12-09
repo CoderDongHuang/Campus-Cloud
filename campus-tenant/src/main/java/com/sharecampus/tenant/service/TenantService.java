@@ -25,6 +25,7 @@ public class TenantService {
     private final TenantMapper tenantMapper;
     private final TenantPackageMapper packageMapper;
     private final OrderFeignClient orderFeignClient;
+    private final com.sharecampus.tenant.feign.FileUsageClient fileUsageClient;
 
     /** 学校注册 */
     public void register(Tenant tenant) {
@@ -67,9 +68,16 @@ public class TenantService {
     /** 租户用量概览（Feign 查 order-service 获取今日订单量） */
     public java.util.Map<String, Object> getUsage(Long tenantId) {
         com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
+        long currentTenant = com.sharecampus.common.security.AccessGuard.tenantId();
+        if (currentTenant != 0 && !java.util.Objects.equals(tenantId, currentTenant)) throw new BizException(ErrorCode.FORBIDDEN);
         var result = orderFeignClient.tenantTodayOrders(tenantId);
         if (result.getCode() != 200 || result.getData() == null) throw new BizException(ErrorCode.INTERNAL_ERROR);
-        return java.util.Map.of("tenantId", tenantId, "todayOrders", result.getData(), "storageMeasurement", "PENDING");
+        var files = fileUsageClient.usage(tenantId);
+        if (files == null || files.getCode() != 200 || files.getData() == null) throw new BizException(ErrorCode.INTERNAL_ERROR);
+        var usage = new java.util.HashMap<String, Object>(files.getData());
+        usage.put("tenantId", tenantId);
+        usage.put("todayOrders", result.getData());
+        return usage;
     }
 
     public void requireActive(Long tenantId) {
@@ -81,13 +89,14 @@ public class TenantService {
 
     public java.util.Map<String, Integer> policy(Long tenantId) {
         requireActive(tenantId);
-        if (tenantId == null || tenantId == 0L) return java.util.Map.of("maxOrders", Integer.MAX_VALUE, "maxWorkers", Integer.MAX_VALUE);
+        if (tenantId == null || tenantId == 0L) return java.util.Map.of("maxOrders", Integer.MAX_VALUE, "maxWorkers", Integer.MAX_VALUE, "maxStorageMb", Integer.MAX_VALUE);
         Tenant tenant = current(tenantId);
         TenantPackage plan = tenant.getPackageId() == null ? null : packageMapper.selectById(tenant.getPackageId());
         if (plan == null || !Integer.valueOf(1).equals(plan.getStatus()) || plan.getMaxOrders() == null || plan.getMaxWorkers() == null) {
             throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "请先配置有效租户套餐");
         }
-        return java.util.Map.of("maxOrders", plan.getMaxOrders(), "maxWorkers", plan.getMaxWorkers());
+        return java.util.Map.of("maxOrders", plan.getMaxOrders(), "maxWorkers", plan.getMaxWorkers(),
+                "maxStorageMb", plan.getMaxStorageMb() == null ? 0 : plan.getMaxStorageMb());
     }
 
     @org.springframework.transaction.annotation.Transactional

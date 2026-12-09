@@ -1,5 +1,6 @@
 import axios, { AxiosError } from 'axios'
 import type { InternalAxiosRequestConfig } from 'axios'
+import { appUrl } from './navigation'
 
 type RetryConfig = InternalAxiosRequestConfig & { _retry?: boolean }
 const http = axios.create({ baseURL: '/api/v1', timeout: 15000 })
@@ -27,8 +28,7 @@ async function retryUnauthorized(error: AxiosError) {
         return session.accessToken as string
       } catch (failure) {
         clearSession()
-        const login = new URL('/login', window.location.href)
-        if (window.location.port === '3001') login.port = '3000'
+        const login = appUrl('admin', '/login')
         window.location.assign(login.toString())
         throw failure
       } finally {

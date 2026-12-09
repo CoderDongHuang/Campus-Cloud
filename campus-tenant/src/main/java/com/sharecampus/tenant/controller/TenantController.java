@@ -35,8 +35,9 @@ public class TenantController {
     }
 
     @GetMapping("/usage")
-    public Result<Map<String, Object>> usage(@RequestHeader("X-Tenant-Id") Long tenantId) {
-        return Result.success(tenantService.getUsage(tenantId));
+    public Result<Map<String, Object>> usage(@RequestHeader("X-Tenant-Id") Long currentTenantId,
+                                             @RequestParam(required = false) Long tenantId) {
+        return Result.success(tenantService.getUsage(tenantId == null ? currentTenantId : tenantId));
     }
 
     @PutMapping("/admin/{id}/audit")

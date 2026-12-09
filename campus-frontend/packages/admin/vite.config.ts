@@ -20,4 +20,17 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/')) {
+            if (id.includes('echarts') || id.includes('zrender')) return 'charts'
+            if (id.includes('element-plus')) return 'element-plus'
+            return 'vendor'
+          }
+        },
+      },
+    },
+  },
 })

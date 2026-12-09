@@ -14,6 +14,11 @@ import java.io.IOException;
  */
 @Slf4j
 public class UserContextFilter implements Filter {
+    private final String gatewayKey;
+
+    public UserContextFilter() { this(GatewayAuthFilter.GATEWAY_KEY_VALUE); }
+
+    public UserContextFilter(String gatewayKey) { this.gatewayKey = gatewayKey; }
 
     /** Gateway 鉴权后注入的 Header */
     private static final String HEADER_USER_ID = "X-User-Id";
@@ -29,7 +34,7 @@ public class UserContextFilter implements Filter {
         UserContext.clear();
         try {
             String userId = httpRequest.getHeader(HEADER_USER_ID);
-            boolean trusted = GatewayAuthFilter.GATEWAY_KEY_VALUE.equals(httpRequest.getHeader(GatewayAuthFilter.GATEWAY_KEY_HEADER));
+            boolean trusted = gatewayKey.equals(httpRequest.getHeader(GatewayAuthFilter.GATEWAY_KEY_HEADER));
             if (trusted && (userId != null || httpRequest.getHeader(HEADER_TENANT_ID) != null)) {
                 UserContext context = new UserContext();
                 context.setUserId(parseLong(userId));
