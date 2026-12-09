@@ -16,6 +16,10 @@ let denyRefresh = false
 let createdTemplate = null
 let aftercareCase = null
 const aftercareLogs = []
+const maintenanceSpaces = [{ id: '101', spaceCode: 'BLD-A', name: '一号宿舍楼', spaceType: 'BUILDING' }]
+const maintenanceAssets = [{ id: '201', spaceId: '101', assetCode: 'PUB-1', name: '公共热水器', category: '热水设备', publicFacility: true, status: 'ACTIVE' }]
+const maintenancePolicies = [{ id: '301', priority: 'NORMAL', responseMinutes: 60, arrivalMinutes: 180, resolutionMinutes: 1440 }]
+let maintenanceRequest = null
 
 async function context(browser, role = 'STUDENT') {
   const context = await browser.newContext({ viewport: { width: role === 'ADMIN' ? 1440 : 390, height: 900 } })
@@ -30,7 +34,8 @@ async function context(browser, role = 'STUDENT') {
     const url = new URL(request.url())
     const path = url.pathname.replace('/api/v1', '')
     const method = request.method()
-    const body = request.postDataJSON()
+    let body = null
+    try { body = request.postDataJSON() } catch { /* multipart uploads have no JSON body */ }
     calls.push({ path, method, body, query: url.search })
     const respond = (data, code = 200, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code, data, message: code === 200 ? 'success' : 'fixture rejected' }) })
     if (path === '/auth/refresh') {
@@ -53,6 +58,30 @@ async function context(browser, role = 'STUDENT') {
       aftercareLogs.push({ id: String(aftercareLogs.length + 1), status: aftercareCase.status, remark: body.remark })
       return respond(null)
     }
+    if (path === '/order/maintenance/spaces') return respond(maintenanceSpaces)
+    if (path === '/order/maintenance/assets') return respond(maintenanceAssets)
+    if (path === '/order/maintenance/admin/sla') return respond(maintenancePolicies)
+    if (path === '/file/upload' && method === 'POST') return respond(`https://files.example/evidence-${calls.length}.jpg`)
+    if (path === '/order/maintenance' && method === 'POST') {
+      maintenanceRequest = { ...body, id: '501', requestNo: 'MNT-UI', userId: '7', payer: 'SCHOOL', feeAmount: '0.00', paymentStatus: 'NOT_REQUIRED', status: 'OPEN', priority: body.priority, slaState: 'ON_TRACK', escalationLevel: 0 }
+      return respond(maintenanceRequest)
+    }
+    if (path === '/order/maintenance' && method === 'GET') return respond(maintenanceRequest ? [maintenanceRequest] : [])
+    if (path === '/order/maintenance/admin/501/quote' && method === 'PUT') { maintenanceRequest.feeAmount = body.amount; maintenanceRequest.status = Number(body.amount) ? 'PENDING_PAYMENT' : 'OPEN'; maintenanceRequest.paymentStatus = Number(body.amount) ? 'SIMULATED_PENDING' : 'NOT_REQUIRED'; return respond(null) }
+    if (path === '/order/maintenance/501/simulate-payment' && method === 'PUT') { maintenanceRequest.status = 'OPEN'; maintenanceRequest.paymentStatus = 'SIMULATED_PAID'; return respond(null) }
+    if (path === '/order/maintenance/admin/501/assign' && method === 'PUT') { maintenanceRequest.status = 'ASSIGNED'; maintenanceRequest.workerId = body.workerId; return respond(null) }
+    if (path.startsWith('/order/maintenance/worker/501/') && method === 'PUT') {
+      const action = path.split('/').pop()
+      if (action === 'checkin') assert.match(body.photo, /^https:\/\/files\.example\//)
+      if (action === 'complete') {
+        assert.match(body.beforePhotos, /^https:\/\/files\.example\//)
+        assert.match(body.afterPhotos, /^https:\/\/files\.example\//)
+      }
+      maintenanceRequest.status = { accept: 'ACCEPTED', checkin: 'IN_PROGRESS', complete: 'WAIT_CONFIRM' }[action]
+      return respond(null)
+    }
+    if (path === '/order/maintenance/501/confirm' && method === 'PUT') { maintenanceRequest.status = body.accepted ? 'COMPLETED' : 'REWORK'; return respond(null) }
+    if (path === '/order/maintenance/admin/escalate' && method === 'POST') return respond(0)
     if (path === '/user/address/list') return respond(addresses)
     if (path === '/user/address' && method === 'POST') { addresses.push({ ...body, id: '88' }); return respond(null) }
     if (/^\/user\/address\/\d+$/.test(path) && method === 'DELETE') { addresses = addresses.filter(item => item.id !== path.split('/').pop()); return respond(null) }
@@ -96,7 +125,9 @@ async function clickConfirm(page) { await page.getByRole('button', { name: '确�
 async function run(name, body) { await body(); console.log(`PASS ${name}`) }
 
 ;(async () => {
-  const browser = await chromium.launch({ headless: true })
+  const launchOptions = { headless: true }
+  if (process.env.CAMPUS_CHROMIUM_EXECUTABLE) launchOptions.executablePath = process.env.CAMPUS_CHROMIUM_EXECUTABLE
+  const browser = await chromium.launch(launchOptions)
   try {
     await run('地址簿新增与删除', async () => {
       const ctx = await context(browser)
@@ -134,7 +165,7 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.goto(`${h5}/student/service/1`)
       await page.getByText('¥12.50', { exact: true }).first().waitFor()
       await page.getByRole('button', { name: '立即下单' }).click()
-      await page.locator('input[type="datetime-local"]').fill('2026-12-11T10:00')
+      await page.locator('.van-field input').fill('2026-12-11T10:00')
       await page.getByRole('button', { name: '提交订单' }).click()
       await page.waitForURL('**/student/orders')
       await page.getByText('ORD-UI', { exact: true }).click()
@@ -226,6 +257,47 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await adminContext.close()
       await worker.close()
     })
+    await run('校园免费报修、模拟报价、师傅签到、完工证据及学生验收', async () => {
+      const student = await context(browser)
+      const page = await student.newPage()
+      page.on('pageerror', error => failures.push(error.message))
+      await page.goto(`${h5}/student/maintenance`)
+      await page.locator('select').nth(0).selectOption('101')
+      await page.getByLabel('故障标题').fill('公共热水器故障')
+      await page.getByLabel('问题描述').fill('公共热水器不能加热')
+      await page.getByRole('button', { name: '提交报修' }).click()
+      await page.getByText('MNT-UI', { exact: false }).waitFor()
+      assert.equal(maintenanceRequest.payer, 'SCHOOL')
+
+      const adminContext = await context(browser, 'ADMIN')
+      const operations = await adminContext.newPage()
+      operations.on('pageerror', error => failures.push(error.message))
+      await operations.goto(`${admin}/maintenance`)
+      await operations.getByRole('button', { name: '检查 SLA 超时' }).click()
+      await operations.getByRole('button', { name: '派单', exact: true }).click()
+      await operations.locator('.el-message-box input').fill('9')
+      await operations.getByRole('button', { name: '确定', exact: true }).click()
+      await operations.getByText('已派单', { exact: true }).waitFor()
+
+      const worker = await context(browser, 'WORKER')
+      const task = await worker.newPage()
+      task.on('pageerror', error => failures.push(error.message))
+      await task.goto(`${h5}/worker/maintenance`)
+      const uploaders = task.locator('.van-uploader__input')
+      for (let index = 0; index < 3; index++) {
+        const uploaded = task.waitForResponse(response => response.url().includes('/api/v1/file/upload'))
+        await uploaders.nth(index).setInputFiles({ name: `evidence-${index}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from('test-image') })
+        await uploaded
+      }
+      await task.getByRole('button', { name: '响应', exact: true }).click()
+      await task.getByRole('button', { name: '到场签到', exact: true }).click()
+      await task.getByRole('button', { name: '提交完工', exact: true }).click()
+      await task.getByText('待验收', { exact: false }).waitFor()
+      await page.reload()
+      await page.getByRole('button', { name: '验收通过', exact: true }).click()
+      assert.equal(maintenanceRequest.status, 'COMPLETED')
+      await student.close(); await adminContext.close(); await worker.close()
+    })
     await run('并发401共享一次Token刷新并重发请求', async () => {
       denyExpired = true
       refreshes = 0
@@ -249,6 +321,6 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await ctx.close()
     })
     assert.deepEqual(failures, [])
-    console.log('Browser flow checks passed: 8. APIs were fixture-controlled.')
+    console.log('Browser flow checks passed: 9. APIs were fixture-controlled.')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); console.error(JSON.stringify(calls.slice(-15), null, 2)); console.error(failures); process.exitCode = 1 })

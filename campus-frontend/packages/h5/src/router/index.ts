@@ -11,11 +11,13 @@ const router = createRouter({
     { path: '/student/orders/:orderNo', component: () => import('@/views/student/OrderDetail.vue'), meta: { title: '订单详情' } },
     { path: '/worker/orders/:orderNo', component: () => import('@/views/student/OrderDetail.vue'), meta: { title: '工单详情' } },
     { path: '/student/orders', component: () => import('@/views/student/Orders.vue'), meta: { title: '我的订单' } },
+    { path: '/student/maintenance', component: () => import('@/views/student/Maintenance.vue'), meta: { title: '校园报修' } },
     { path: '/student/coupon', component: () => import('@/views/student/Coupon.vue'), meta: { title: '优惠券' } },
     { path: '/student/im/:sessionId', component: () => import('@/views/student/Chat.vue'), meta: { title: '消息' } },
     { path: '/student/profile', component: () => import('@/views/student/Profile.vue'), meta: { title: '我的' } },
     { path: '/worker', component: () => import('@/views/worker/Home.vue'), meta: { title: '师傅端' } },
     { path: '/worker/orders', component: () => import('@/views/worker/Orders.vue'), meta: { title: '工单' } },
+    { path: '/worker/maintenance', component: () => import('@/views/student/Maintenance.vue'), meta: { title: '维修工单' } },
     { path: '/worker/income', component: () => import('@/views/worker/Income.vue'), meta: { title: '收入' } },
   ],
 })

@@ -76,6 +76,36 @@ rules:
           standard:
             shardingColumn: tenant_id
             shardingAlgorithmName: tenant-database
+      maintenance_space:
+        actualDataNodes: ds${0..3}.maintenance_space
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      campus_asset:
+        actualDataNodes: ds${0..3}.campus_asset
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_sla_policy:
+        actualDataNodes: ds${0..3}.maintenance_sla_policy
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_request:
+        actualDataNodes: ds${0..3}.maintenance_request
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_log:
+        actualDataNodes: ds${0..3}.maintenance_log
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
     bindingTables:
       - t_order,t_order_snapshot
     shardingAlgorithms:

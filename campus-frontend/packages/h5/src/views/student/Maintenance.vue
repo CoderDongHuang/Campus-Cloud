@@ -1,0 +1,157 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { showFailToast, showSuccessToast } from 'vant'
+import http from '@shared/utils/request'
+
+const role = localStorage.getItem('userType') || 'STUDENT'
+const isWorker = computed(() => role === 'WORKER')
+const spaces = ref<any[]>([])
+const assets = ref<any[]>([])
+const requests = ref<any[]>([])
+const selectedSpace = ref<number>()
+const selectedAsset = ref<number>()
+const title = ref('')
+const description = ref('')
+const priority = ref('NORMAL')
+const busy = ref(false)
+const checkinNote = ref('到达报修地点')
+const checkinPhoto = ref('')
+const resultText = ref('维修已完成')
+const beforePhotos = ref('')
+const afterPhotos = ref('')
+const laborMinutes = ref(30)
+
+async function load() {
+  try {
+    const [rows, spaceRows] = await Promise.all([
+      http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
+      isWorker.value ? Promise.resolve(null) : http.get('/api/v1/order/maintenance/spaces'),
+    ])
+    requests.value = rows.data.data || []
+    if (spaceRows) spaces.value = spaceRows.data.data || []
+  } catch (error: any) { showFailToast(error.message || '报修记录加载失败') }
+}
+
+async function loadAssets() {
+  selectedAsset.value = undefined
+  assets.value = []
+  if (!selectedSpace.value) return
+  try { assets.value = (await http.get('/api/v1/order/maintenance/assets', { params: { spaceId: selectedSpace.value } })).data.data || [] }
+  catch (error: any) { showFailToast(error.message || '设备加载失败') }
+}
+
+async function uploadEvidence(target: 'checkinPhoto' | 'beforePhotos' | 'afterPhotos', item: any) {
+  const file = item.file as File | undefined
+  if (!file) return showFailToast('无法读取照片文件')
+  const form = new FormData()
+  form.append('file', file)
+  try {
+    const response = await http.post('/api/v1/file/upload', form)
+    const url = response.data.data
+    if (typeof url !== 'string' || !url) throw new Error('文件服务未返回照片地址')
+    if (target === 'checkinPhoto') checkinPhoto.value = url
+    if (target === 'beforePhotos') beforePhotos.value = url
+    if (target === 'afterPhotos') afterPhotos.value = url
+    showSuccessToast('照片已上传')
+  } catch (error: any) { showFailToast(error.message || '照片上传失败') }
+}
+
+async function createRequest() {
+  if (!selectedSpace.value || !title.value.trim() || !description.value.trim()) return showFailToast('请填写地点、标题和问题描述')
+  busy.value = true
+  try {
+    await http.post('/api/v1/order/maintenance', {
+      requestId: crypto.randomUUID(), spaceId: selectedSpace.value, assetId: selectedAsset.value,
+      title: title.value.trim(), description: description.value.trim(), priority: priority.value,
+    })
+    showSuccessToast('报修已提交')
+    title.value = ''; description.value = ''; await load()
+  } catch (error: any) { showFailToast(error.message || '提交失败') }
+  finally { busy.value = false }
+}
+
+async function workerAction(id: number, operation: 'accept' | 'checkin' | 'complete') {
+  busy.value = true
+  try {
+    const url = `/api/v1/order/maintenance/worker/${id}/${operation}`
+    if (operation === 'accept') await http.put(url)
+    if (operation === 'checkin') await http.put(url, { note: checkinNote.value, photo: checkinPhoto.value })
+    if (operation === 'complete') await http.put(url, {
+      result: resultText.value, beforePhotos: beforePhotos.value, afterPhotos: afterPhotos.value, laborMinutes: laborMinutes.value,
+    })
+    showSuccessToast('已更新维修进度')
+  } catch (error: any) { showFailToast(error.message || '操作失败') }
+  finally { busy.value = false; await load() }
+}
+
+async function simulatePayment(id: number) {
+  busy.value = true
+  try { await http.put(`/api/v1/order/maintenance/${id}/simulate-payment`); showSuccessToast('模拟支付成功') }
+  catch (error: any) { showFailToast(error.message || '支付操作失败') }
+  finally { busy.value = false; await load() }
+}
+
+async function confirm(id: number, accepted: boolean) {
+  busy.value = true
+  try { await http.put(`/api/v1/order/maintenance/${id}/confirm`, { accepted, remark: accepted ? '学生验收通过' : '请安排返修' }); showSuccessToast(accepted ? '已完成验收' : '已申请返修') }
+  catch (error: any) { showFailToast(error.message || '验收操作失败') }
+  finally { busy.value = false; await load() }
+}
+
+const statusText: Record<string, string> = {
+  PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待模拟支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
+  IN_PROGRESS: '维修中', WAIT_CONFIRM: '待验收', REWORK: '待返修', COMPLETED: '已完成',
+}
+onMounted(load)
+</script>
+
+<template>
+  <div class="maintenance-page">
+    <van-nav-bar :title="isWorker ? '维修工单' : '校园报修'" left-arrow @click-left="$router.back()" />
+    <van-form v-if="!isWorker" class="form-card">
+      <van-cell-group inset>
+        <van-field v-model="selectedSpace" label="报修地点" is-link readonly placeholder="选择空间">
+          <template #input><select v-model="selectedSpace" @change="loadAssets"><option value="">请选择空间</option><option v-for="space in spaces" :key="space.id" :value="space.id">{{ space.name }} · {{ space.spaceCode }}</option></select></template>
+        </van-field>
+        <van-field v-model="selectedAsset" label="设备" is-link readonly placeholder="选择设备，可不选">
+          <template #input><select v-model="selectedAsset"><option value="">未登记设备，提交后由学校核定费用</option><option v-for="asset in assets" :key="asset.id" :value="asset.id">{{ asset.name }}{{ asset.publicFacility ? '（公共设施，学校承担）' : '' }}</option></select></template>
+        </van-field>
+        <van-field v-model="title" label="故障标题" placeholder="例如：热水器无法加热" maxlength="120" />
+        <van-field v-model="description" label="问题描述" type="textarea" rows="3" maxlength="1000" placeholder="请描述故障情况和方便上门的时间" />
+        <van-field label="紧急程度"><template #input><select v-model="priority"><option value="LOW">低</option><option value="NORMAL">普通</option><option value="HIGH">高</option><option value="URGENT">紧急</option></select></template></van-field>
+      </van-cell-group>
+      <van-button class="submit" round block type="primary" :loading="busy" native-type="button" @click="createRequest">提交报修</van-button>
+    </van-form>
+
+    <div v-if="isWorker" class="worker-evidence">
+      <van-field v-model="checkinNote" label="签到说明" /><div class="upload-row"><span>到场照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('checkinPhoto', item)" /></div>
+      <van-field v-model="resultText" label="维修结果" /><div class="upload-row"><span>维修前照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('beforePhotos', item)" /></div>
+      <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
+      <van-field v-model.number="laborMinutes" type="number" label="工时（分钟）" />
+    </div>
+
+    <van-cell title="报修记录" class="section-title" />
+    <van-cell v-for="request in requests" :key="request.id" :title="request.title" :label="`${request.requestNo} · ${statusText[request.status] || request.status} · ${request.slaState}`">
+      <template #value>
+        <div class="actions">
+          <van-button v-if="!isWorker && request.status === 'PENDING_PAYMENT'" size="small" type="primary" :disabled="busy" @click="simulatePayment(request.id)">模拟支付</van-button>
+          <template v-if="isWorker">
+            <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
+            <van-button v-if="request.status === 'ACCEPTED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'checkin')">到场签到</van-button>
+            <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="success" :disabled="busy" @click="workerAction(request.id, 'complete')">提交完工</van-button>
+          </template>
+          <template v-else>
+            <van-button v-if="request.status === 'WAIT_CONFIRM'" size="small" type="success" :disabled="busy" @click="confirm(request.id, true)">验收通过</van-button>
+            <van-button v-if="request.status === 'WAIT_CONFIRM'" size="small" type="warning" :disabled="busy" @click="confirm(request.id, false)">申请返修</van-button>
+          </template>
+        </div>
+      </template>
+    </van-cell>
+    <van-empty v-if="!requests.length" description="暂无报修记录" />
+    <p class="note">自费报修需后台报价。当前仅演示模拟支付，不会产生真实扣款。</p>
+  </div>
+</template>
+
+<style scoped>
+.maintenance-page{min-height:100vh;background:#f7f8fa;padding-bottom:28px}.form-card{padding:12px 0}.submit{width:calc(100% - 32px);margin:14px auto}.worker-evidence{padding:8px 0;background:#fff}.upload-row{display:flex;align-items:center;gap:16px;padding:10px 16px;color:#323233;font-size:14px}.section-title{margin-top:14px;font-weight:600}.actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}.note{margin:16px;color:#7a7f87;font-size:12px;text-align:center}select{width:100%;border:0;background:transparent;color:#323233;padding:4px}
+</style>
