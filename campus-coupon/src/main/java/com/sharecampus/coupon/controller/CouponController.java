@@ -20,6 +20,11 @@ public class CouponController {
     private final CouponGrabService grabService;
     private final CouponService couponService;
 
+    @GetMapping("/templates")
+    public Result<List<CouponTemplate>> availableTemplates() {
+        return Result.success(couponService.listTemplates());
+    }
+
     /** 抢券（高并发核心接口） */
     @PostMapping("/grab/{templateId}")
     public Result<String> grab(@PathVariable Long templateId, @RequestHeader("X-User-Id") Long userId) {
@@ -43,6 +48,18 @@ public class CouponController {
     @GetMapping("/my")
     public Result<List<UserCoupon>> my(@RequestParam(required = false) String status) {
         return Result.success(couponService.myCoupons(status));
+    }
+
+    @PostMapping("/internal/lock")
+    public Result<java.math.BigDecimal> lock(@RequestBody Map<String, String> body) {
+        return Result.success(couponService.lockForOrder(Long.valueOf(body.get("couponId")), body.get("orderNo"),
+                com.sharecampus.common.security.AccessGuard.userId(), new java.math.BigDecimal(body.get("total"))));
+    }
+
+    @DeleteMapping("/internal/locks/{orderNo}")
+    public Result<Void> release(@PathVariable String orderNo) {
+        couponService.releaseOrder(orderNo);
+        return Result.success();
     }
 
     // ===== 运营后台 =====

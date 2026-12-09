@@ -8,17 +8,17 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.Map;
 
-/** Mock 支付渠道 — 开发环境用 (@Profile("dev"))，生产替换为微信/支付宝 */
+/** Mock 支付渠道 — 开发环境用 (@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "campus.payment.provider", havingValue = "mock", matchIfMissing = true))，生产替换为微信/支付宝 */
 @Slf4j
 @Component
-@Profile("dev")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "campus.payment.provider", havingValue = "mock", matchIfMissing = true)
 public class MockPaymentChannel implements PaymentChannel {
 
     @Override public String channelName() { return "mock"; }
 
     @Override
     public String pay(String payOrderNo, BigDecimal amount, String desc) {
-        String tradeNo = "MOCK" + IdUtil.getSnowflake().nextIdStr();
+        String tradeNo = "MOCK" + payOrderNo;
         log.info("Mock支付: payOrderNo={}, amount={}, tradeNo={}", payOrderNo, amount, tradeNo);
         return tradeNo;
     }
@@ -36,7 +36,15 @@ public class MockPaymentChannel implements PaymentChannel {
     }
 
     @Override
+    public String refundWithId(String refundNo, String tradeNo, BigDecimal amount, BigDecimal total, String reason) {
+        return "MOCK" + refundNo;
+    }
+
+    @Override
+    public String queryRefund(String channelRefundNo) { return "SUCCESS"; }
+
+    @Override
     public boolean verifyCallback(Map<String, String> params) {
-        return true; // Mock 直接通过
+        return false; // 模拟成功由服务内部生成
     }
 }

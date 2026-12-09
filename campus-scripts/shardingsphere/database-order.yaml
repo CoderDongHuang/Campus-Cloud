@@ -1,0 +1,81 @@
+# ShardingSphere Proxy 5.5.x。将密码、主机和端口替换为部署环境的真实配置。
+databaseName: order_db
+dataSources:
+  ds0:
+    url: jdbc:mysql://127.0.0.1:3306/order_db0?useSSL=false&serverTimezone=Asia/Shanghai
+    username: root
+    password: REPLACE_WITH_DB_PASSWORD
+  ds1:
+    url: jdbc:mysql://127.0.0.1:3306/order_db1?useSSL=false&serverTimezone=Asia/Shanghai
+    username: root
+    password: REPLACE_WITH_DB_PASSWORD
+  ds2:
+    url: jdbc:mysql://127.0.0.1:3306/order_db2?useSSL=false&serverTimezone=Asia/Shanghai
+    username: root
+    password: REPLACE_WITH_DB_PASSWORD
+  ds3:
+    url: jdbc:mysql://127.0.0.1:3306/order_db3?useSSL=false&serverTimezone=Asia/Shanghai
+    username: root
+    password: REPLACE_WITH_DB_PASSWORD
+rules:
+  - !SHARDING
+    tables:
+      t_order:
+        actualDataNodes: ds${0..3}.t_order_${0..15}
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+        tableStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: t_order-table
+      t_order_snapshot:
+        actualDataNodes: ds${0..3}.t_order_snapshot_${0..15}
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+        tableStrategy:
+          standard:
+            shardingColumn: order_id
+            shardingAlgorithmName: t_order_snapshot-table
+      t_order_log:
+        actualDataNodes: ds${0..3}.t_order_log
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      t_order_refund:
+        actualDataNodes: ds${0..3}.t_order_refund
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      event_outbox:
+        actualDataNodes: ds${0..3}.event_outbox
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      tenant_operation_guard:
+        actualDataNodes: ds${0..3}.tenant_operation_guard
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+    bindingTables:
+      - t_order,t_order_snapshot
+    shardingAlgorithms:
+      tenant-database:
+        type: INLINE
+        props:
+          algorithm-expression: ds${tenant_id % 4}
+      t_order-table:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_${order_id % 16}
+      t_order_snapshot-table:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_snapshot_${order_id % 16}

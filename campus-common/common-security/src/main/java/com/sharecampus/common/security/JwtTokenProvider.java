@@ -69,6 +69,7 @@ public class JwtTokenProvider {
         return Jwts.builder()
                 .id(UUID.randomUUID().toString())                  // jti: 唯一ID，用于黑名单
                 .subject(String.valueOf(userId))                   // sub: 用户ID
+                .claim("purpose", userType == null ? "refresh" : "access")
                 .claim("tid", tenantId)                            // 租户ID
                 .claim("typ", userType != null ? userType : "")    // 用户类型
                 .claim("rol", roles != null ? String.join(",", roles) : "") // 角色
@@ -121,6 +122,14 @@ public class JwtTokenProvider {
     }
 
     // ==================== 内部方法 ====================
+
+    public boolean isRefreshToken(String token) {
+        try {
+            return "refresh".equals(parseClaims(token).get("purpose", String.class));
+        } catch (JwtException | IllegalArgumentException e) {
+            return false;
+        }
+    }
 
     private Claims parseClaims(String token) {
         return Jwts.parser()

@@ -5,6 +5,7 @@ import lombok.Data;
 import java.math.BigDecimal;
 @Data @TableName("worker_wallet")
 public class WorkerWallet {
+    private Long tenantId;
     @TableId
     private Long userId; private BigDecimal pendingAmount;
     private BigDecimal availableAmount; private BigDecimal frozenAmount;

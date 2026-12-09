@@ -13,6 +13,12 @@ import java.util.Map;
 @Mapper
 public interface OrderMapper extends BaseMapper<Order> {
 
+    @org.apache.ibatis.annotations.Insert("INSERT INTO tenant_operation_guard (tenant_id, operation_key) VALUES (#{tenantId}, 'ORDER_MONTH') ON DUPLICATE KEY UPDATE operation_key = tenant_operation_guard.operation_key")
+    int ensureQuotaGuard(@Param("tenantId") long tenantId);
+
+    @Select("SELECT tenant_id FROM tenant_operation_guard WHERE tenant_id = #{tenantId} AND operation_key = 'ORDER_MONTH' FOR UPDATE")
+    Long lockQuotaGuard(@Param("tenantId") long tenantId);
+
     @Select("SELECT worker_id, COUNT(*) AS order_count FROM t_order WHERE worker_id IS NOT NULL GROUP BY worker_id ORDER BY order_count DESC LIMIT 10")
     List<Map<String, Object>> workerRanking();
 

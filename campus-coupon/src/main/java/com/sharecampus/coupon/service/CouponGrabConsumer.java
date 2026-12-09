@@ -21,7 +21,7 @@ public class CouponGrabConsumer {
         Long templateId = Long.valueOf(parts[0]);
         Long userId = Long.valueOf(parts[1]);
         try {
-            couponService.handleGrabSuccess(templateId, userId);
+            msg.withTenant(() -> couponService.handleGrabSuccess(templateId, userId));
         } catch (Exception e) {
             log.error("抢券落库失败: templateId={}, userId={}", templateId, userId, e);
             throw e; // 抛异常触发重试

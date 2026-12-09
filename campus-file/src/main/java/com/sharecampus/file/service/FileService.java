@@ -31,7 +31,12 @@ public class FileService {
     }
 
     public String upload(MultipartFile file) throws Exception {
-        String objectName = UUID.randomUUID() + "_" + file.getOriginalFilename();
+        if (file.isEmpty() || file.getSize() > 10 * 1024 * 1024) throw new IllegalArgumentException("文件大小无效");
+        String filename = file.getOriginalFilename() == null ? "file" : file.getOriginalFilename();
+        String extension = filename.contains(".") ? filename.substring(filename.lastIndexOf('.')).toLowerCase() : "";
+        if (!extension.matches("\\.[a-z0-9]{1,10}")) extension = "";
+        String objectName = com.sharecampus.common.security.AccessGuard.tenantId() + "_"
+                + com.sharecampus.common.security.AccessGuard.userId() + "_" + UUID.randomUUID() + extension;
         try (InputStream is = file.getInputStream()) {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucket).object(objectName)
@@ -43,7 +48,7 @@ public class FileService {
         if (contentType != null && contentType.startsWith("image/")) {
             generateThumbnail(objectName);
         }
-        return "/file/" + objectName;
+        return "/api/v1/file/" + objectName;
     }
 
     /** 用 ImageMagick 生成缩略图 */
@@ -67,11 +72,15 @@ public class FileService {
     }
 
     public InputStream download(String objectName) throws Exception {
+        requireTenantObject(objectName);
         return minioClient.getObject(GetObjectArgs.builder().bucket(bucket).object(objectName).build());
     }
 
     /** 生成前端直传预签名URL（有效期10分钟） */
     public String presignedUploadUrl(String objectName) throws Exception {
+        requireTenantObject(objectName);
+        if (!objectName.startsWith(com.sharecampus.common.security.AccessGuard.tenantId() + "_"
+                + com.sharecampus.common.security.AccessGuard.userId() + "_")) throw new IllegalArgumentException("文件归属错误");
         return minioClient.getPresignedObjectUrl(
                 GetPresignedObjectUrlArgs.builder()
                         .method(io.minio.http.Method.PUT)
@@ -79,6 +88,14 @@ public class FileService {
                         .object(objectName)
                         .expiry(10 * 60)
                         .build());
+    }
+
+    private void requireTenantObject(String objectName) {
+        String prefix = com.sharecampus.common.security.AccessGuard.tenantId() + "_";
+        boolean legacy = com.sharecampus.common.security.AccessGuard.tenantId() == 0 && objectName.matches("[a-f0-9-]{36}_.+");
+        if ((!objectName.startsWith(prefix) && !legacy) || objectName.contains("/") || objectName.contains("\\") || objectName.contains("..")) {
+            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.FORBIDDEN);
+        }
     }
 
     /** 分片上传——上传分片到临时路径 */
@@ -112,6 +129,6 @@ public class FileService {
                     .object(objectName + ".part." + String.format("%04d", i))
                     .build());
         }
-        return "/file/" + objectName;
+        return "/api/v1/file/" + objectName;
     }
 }

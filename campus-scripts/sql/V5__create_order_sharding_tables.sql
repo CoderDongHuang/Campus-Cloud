@@ -46,6 +46,7 @@ BEGIN
         SET @sql = CONCAT(
             'CREATE TABLE IF NOT EXISTS ', db_name, '.t_order_snapshot_', i, ' (
               snapshot_id BIGINT NOT NULL,
+              tenant_id BIGINT NOT NULL DEFAULT 0,
               order_id BIGINT NOT NULL,
               order_no VARCHAR(32),
               snapshot_data JSON,

@@ -7,6 +7,7 @@ import lombok.EqualsAndHashCode;
 
 @Data @EqualsAndHashCode(callSuper=true) @TableName("message_record")
 public class MessageRecord extends BaseEntity {
+    private String eventKey;
     private Long userId;
     private String type;      // SMS/PUSH/INBOX
     private String title;

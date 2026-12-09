@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 
 const templates = ref<any[]>([])
 const dialogVisible = ref(false)
-const form = ref({ name: '', discountValue: 10, useThreshold: 50, totalStock: 100, validDays: 7, status: 1 })
+const form = ref({ name: '', type: 'FULL_REDUCTION', grabType: 'RECEIVE', discountValue: 10, useThreshold: 50, totalStock: 100, validDays: 7, status: 1 })
 
 async function fetchTemplates() {
   try { const res = await http.get('/api/v1/coupon/admin/templates'); templates.value = res.data.data || [] } catch { /* 降级 */ }

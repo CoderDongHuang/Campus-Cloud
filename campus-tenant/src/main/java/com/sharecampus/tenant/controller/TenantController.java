@@ -15,6 +15,11 @@ public class TenantController {
 
     private final TenantService tenantService;
 
+    @GetMapping("/internal/active")
+    public Result<Map<String, Integer>> active() {
+        return Result.success(tenantService.policy(com.sharecampus.common.security.AccessGuard.tenantId()));
+    }
+
     @PostMapping("/register")
     public Result<Void> register(@RequestBody Tenant tenant) { tenantService.register(tenant); return Result.success(); }
 
@@ -39,4 +44,10 @@ public class TenantController {
 
     @PutMapping("/admin/{id}/status")
     public Result<Void> updateStatus(@PathVariable Long id, @RequestBody Map<String, Integer> body) { tenantService.updateStatus(id, body.get("status")); return Result.success(); }
+
+    @PutMapping("/admin/{id}/renew")
+    public Result<Void> renew(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        tenantService.renew(id, Long.valueOf(body.get("packageId")), Integer.parseInt(body.get("months")));
+        return Result.success();
+    }
 }

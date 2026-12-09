@@ -19,13 +19,18 @@ public class OrderEventConsumer {
 
     private final OrderService orderService;
 
+    @RabbitListener(queues = MqConstants.ORDER_CANCEL_QUEUE)
+    public void handleTimeout(MqMessage message) {
+        message.withTenant(() -> orderService.expireAndState(message.getData()));
+    }
+
     /** 支付成功 → 更新订单为已支付 */
     @RabbitListener(queues = MqConstants.PAYMENT_CALLBACK_QUEUE)
     public void handlePaymentSuccess(MqMessage msg) {
         String orderNo = msg.getData();
         log.info("收到支付成功事件: orderNo={}", orderNo);
         try {
-            orderService.pay(orderNo);
+            msg.withTenant(() -> orderService.pay(orderNo));
             log.info("订单已支付: orderNo={}", orderNo);
         } catch (Exception e) {
             log.error("支付回调处理失败: orderNo={}", orderNo, e);

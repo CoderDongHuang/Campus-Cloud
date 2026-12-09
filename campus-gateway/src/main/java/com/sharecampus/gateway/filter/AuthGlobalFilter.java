@@ -51,6 +51,9 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             headers.remove("X-Roles");
         })).build();
 
+        if (path.contains("/internal/") || path.contains("/callback/")) {
+            return unauthorized(exchange, "此入口仅供服务内部调用");
+        }
         // 1. 白名单放行
         if (isWhiteUrl(path)) {
             exchange = exchange.mutate().request(request -> request.headers(headers ->
@@ -66,7 +69,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         String token = authHeader.substring(7);
 
         // 3. 校验 Token
-        if (!jwtTokenProvider.validateToken(token)) {
+        if (!jwtTokenProvider.validateToken(token) || jwtTokenProvider.isRefreshToken(token)) {
             return unauthorized(exchange, "Token 无效或已过期");
         }
 

@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import http from '@shared/utils/request'
+const route = useRoute()
+const router = useRouter()
+const order = ref<any>({})
+const logs = ref<any[]>([])
+const review = ref<any>(null)
+const rating = ref(5)
+const content = ref('')
+const busy = ref(false)
+const declineReason = ref('')
+async function decline() {
+  if (!declineReason.value.trim()) { showFailToast('请填写退回原因'); return }
+  try { await http.put(`/order/worker/orders/${order.value.orderNo}/decline`, { reason: declineReason.value }); await load(); showSuccessToast('已退回工单池'); router.push('/worker/orders') }
+  catch (error: any) { showFailToast(error.message || '退回失败') }
+}
+const worker = route.path.startsWith('/worker')
+const statusMap: Record<string, string> = { PENDING_PAY: '待支付', PENDING_ACCEPT: '待接单', IN_PROGRESS: '服务中', WAIT_CONFIRM: '待验收', COMPLETED: '已完成', CANCELED: '已取消', REFUNDING: '退款处理中', REFUNDED: '已退款' }
+async function load() {
+  const response = await http.get(`/order/orders/${route.params.orderNo}`)
+  order.value = response.data.data.order
+  logs.value = response.data.data.logs || []
+  if (order.value.status === 'COMPLETED') {
+    const result = await http.get(`/review/reviews/${order.value.orderId}`)
+    review.value = result.data.data
+  }
+}
+async function action(name: string) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await showConfirmDialog({ title: '确认操作', message: name === 'pay' ? '将通过模拟渠道确认支付' : '确认执行此操作？' })
+    if (name === 'pay') {
+      await http.post('/payment/pay', { orderId: order.value.orderId, orderNo: order.value.orderNo, amount: order.value.actualAmount })
+      // Payment events are durable and asynchronous. Refresh until the order receives confirmation.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1200))
+        await load()
+        if (order.value.status !== 'PENDING_PAY') break
+      }
+      showSuccessToast(order.value.status === 'PENDING_PAY' ? '支付已记录，订单状态同步中' : '模拟支付成功')
+    } else {
+      const prefix = name === 'complete' ? '/order/worker/orders' : '/order/orders'
+      await http.put(`${prefix}/${order.value.orderNo}/${name}`, { reason: '用户取消' })
+      showSuccessToast('操作成功')
+    }
+    await load()
+  } catch (error: any) { if (error?.message) showFailToast(error.message) }
+  finally { busy.value = false }
+}
+async function submitReview() {
+  if (busy.value) return
+  busy.value = true
+  try { await http.post('/review/reviews', { orderId: order.value.orderId, rating: rating.value, content: content.value }); showSuccessToast('评价已提交审核'); await load() }
+  catch (error: any) { showFailToast(error.message || '评价失败') }
+  finally { busy.value = false }
+}
+async function upload(event: Event) {
+  const files = (event.target as HTMLInputElement).files
+  if (!files?.length || !review.value) return
+  const body = new FormData()
+  for (const file of files) body.append('files', file)
+  try { await http.post(`/review/reviews/${review.value.id}/images`, body); showSuccessToast('图片已保存'); await load() }
+  catch (error: any) { showFailToast(error.message || '上传失败') }
+}
+onMounted(() => load().catch((error) => showFailToast(error.message || '详情加载失败')))
+</script>
+<template>
+  <div class="page">
+    <van-nav-bar title="订单详情" left-arrow @click-left="router.back()" @click-right="load" right-text="刷新" />
+    <van-cell-group inset>
+      <van-cell title="订单号" :value="order.orderNo" /><van-cell title="状态" :value="statusMap[order.status] || order.status" />
+      <van-cell title="原价" :value="`¥${order.originalAmount ?? 0}`" /><van-cell title="优惠" :value="`¥${order.discountAmount ?? 0}`" />
+      <van-cell title="实付金额" :value="`¥${order.actualAmount ?? 0}`" /><van-cell title="预约时间" :value="order.appointmentTime" />
+    </van-cell-group>
+    <div class="actions">
+      <van-button v-if="!worker && order.status === 'PENDING_PAY'" type="primary" :loading="busy" @click="action('pay')">模拟支付</van-button>
+      <van-button v-if="!worker && order.status === 'PENDING_PAY'" :disabled="busy" @click="action('cancel')">取消订单</van-button>
+      <van-button v-if="!worker && ['PENDING_ACCEPT','IN_PROGRESS','WAIT_CONFIRM'].includes(order.status)" :disabled="busy" @click="action('refund')">申请退款</van-button>
+      <van-button v-if="!worker && order.status === 'WAIT_CONFIRM'" type="success" :loading="busy" @click="action('confirm')">验收通过</van-button>
+      <van-button v-if="worker && order.status === 'IN_PROGRESS'" type="primary" :loading="busy" @click="action('complete')">提交完工</van-button>
+      <van-button v-if="order.workerId" @click="router.push(`/student/im/${order.orderNo}`)">订单沟通</van-button>
+    </div>
+    <van-cell-group v-if="worker && order.status === 'IN_PROGRESS'" inset><van-field v-model="declineReason" label="退回原因" maxlength="400" /><van-button block @click="decline">退回工单池</van-button></van-cell-group>
+    <van-cell-group v-if="!worker && order.status === 'COMPLETED'" inset title="服务评价">
+      <template v-if="!review"><van-field label="评分"><template #input><van-rate v-model="rating" /></template></van-field><van-field v-model="content" label="评价" type="textarea" maxlength="500" /><van-button block :loading="busy" @click="submitReview">提交评价</van-button></template>
+      <template v-else><van-cell :title="`评分 ${review.rating}`" :label="review.content" :value="review.status === 'APPROVED' ? '已发布' : '待审核'" /><van-field v-if="review.status === 'PENDING'" label="评价图片"><template #input><input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="upload" /></template></van-field></template>
+    </van-cell-group>
+    <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="item.createTime" /></van-cell-group>
+  </div>
+</template>
+<style scoped>.page { padding-bottom: 40px; }.actions { display:flex; flex-wrap:wrap; gap:8px; padding:16px; }</style>

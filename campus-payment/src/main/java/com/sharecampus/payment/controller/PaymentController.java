@@ -18,6 +18,11 @@ public class PaymentController {
 
     private final PaymentService paymentService;
 
+    @GetMapping("/internal/reconciliation/{orderNo}")
+    public Result<Map<String, Object>> reconciliation(@PathVariable String orderNo) {
+        return Result.success(paymentService.reconciliationEvidence(orderNo));
+    }
+
     @PostMapping("/pay")
     public Result<PayOrder> pay(@RequestBody Map<String, Object> body) {
         Long orderId = Long.valueOf(body.get("orderId").toString());
@@ -29,18 +34,19 @@ public class PaymentController {
         return Result.success(paymentService.pay(orderId, orderNo, amount, userId));
     }
 
+    @GetMapping("/orders/{orderNo}")
+    public Result<PayOrder> query(@PathVariable String orderNo) {
+        return Result.success(paymentService.query(orderNo, com.sharecampus.common.security.AccessGuard.userId()));
+    }
+
     @PostMapping("/callback/{channel}")
     public Result<String> callback(@PathVariable String channel, @RequestBody Map<String, String> params) {
         paymentService.handleCallback(params.get("tradeNo"), params);
         return Result.success("OK");
     }
 
-    @PostMapping("/refund")
+    @PostMapping("/internal/refund")
     public Result<PayRefund> refund(@RequestBody Map<String, Object> body) {
-        if (UserContext.get() == null || !"ADMIN".equals(UserContext.get().getUserType())) {
-            throw new com.sharecampus.common.core.exception.BizException(
-                    com.sharecampus.common.core.exception.ErrorCode.FORBIDDEN);
-        }
         String orderNo = (String) body.get("orderNo");
         BigDecimal amount = new BigDecimal(body.get("amount").toString());
         String reason = (String) body.getOrDefault("reason", "用户申请退款");

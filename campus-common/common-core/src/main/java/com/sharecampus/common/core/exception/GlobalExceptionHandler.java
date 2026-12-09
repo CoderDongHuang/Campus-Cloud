@@ -20,9 +20,10 @@ public class GlobalExceptionHandler {
 
     /** 业务异常 — 返回对应的错误码和消息 */
     @ExceptionHandler(BizException.class)
-    public Result<Void> handleBizException(BizException e) {
+    public org.springframework.http.ResponseEntity<Result<Void>> handleBizException(BizException e) {
         log.warn("业务异常: code={}, message={}", e.getCode(), e.getMessage());
-        return Result.fail(e.getCode(), e.getMessage());
+        int status = e.getCode() >= 400 && e.getCode() < 500 ? e.getCode() : 400;
+        return org.springframework.http.ResponseEntity.status(status).body(Result.fail(e.getCode(), e.getMessage()));
     }
 
     /** 参数校验异常（@Valid） */
@@ -43,6 +44,12 @@ public class GlobalExceptionHandler {
     public Result<Void> handleConstraintViolation(ConstraintViolationException e) {
         log.warn("参数校验失败: {}", e.getMessage());
         return Result.fail(ErrorCode.PARAM_ERROR.getCode(), e.getMessage());
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, org.springframework.http.converter.HttpMessageNotReadableException.class})
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleInvalidInput(Exception exception) {
+        return Result.fail(ErrorCode.PARAM_ERROR.getCode(), "请求参数无效");
     }
 
     /** 兜底 — 未预期的运行时异常 */

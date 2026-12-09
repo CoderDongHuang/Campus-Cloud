@@ -16,7 +16,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
+import com.sharecampus.common.security.AccessGuard;
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.exception.ErrorCode;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -34,7 +36,7 @@ public class ProductService {
     public List<ProductSpu> spuTop(int n) {
         return spuMapper.selectList(
                 new LambdaQueryWrapper<ProductSpu>().eq(ProductSpu::getStatus, 1)
-                        .orderByDesc(ProductSpu::getSalesCount).last("LIMIT " + n));
+                        .orderByDesc(ProductSpu::getSalesCount).last("LIMIT " + Math.max(1, Math.min(n, 100))));
     }
 
     // ==================== 类目 ====================
@@ -66,7 +68,7 @@ public class ProductService {
         if (keyword != null && !keyword.isEmpty()) {
             wrapper.like(ProductSpu::getName, keyword);
             // 记录搜索热词
-            redisTemplate.opsForZSet().incrementScore("hot:search", keyword, 1);
+            redisTemplate.opsForZSet().incrementScore("hot:search:" + AccessGuard.tenantId(), keyword, 1);
         }
         return spuMapper.selectList(wrapper);
     }
@@ -74,14 +76,6 @@ public class ProductService {
     // ==================== 商品详情 ====================
 
     public Map<String, Object> spuDetail(Long spuId) {
-        // 查缓存
-        String cacheKey = "product:detail:" + spuId;
-        String cached = redisTemplate.opsForValue().get(cacheKey);
-        if (cached != null) {
-            // 这里的JSON解析省略，实际使用Fastjson/Jackson
-            log.debug("缓存命中: {}", cacheKey);
-        }
-
         ProductSpu spu = spuMapper.selectById(spuId);
         if (spu == null) return null;
 
@@ -90,22 +84,21 @@ public class ProductService {
         Map<String, Object> result = new HashMap<>();
         result.put("spu", spu);
         result.put("skus", skus);
-        // 缓存
-        redisTemplate.opsForValue().set(cacheKey, "1", Duration.ofMinutes(30));
         return result;
     }
 
     // ==================== 后台管理 ====================
 
     public void saveSpu(ProductSpu spu) {
+        spu.setId(null);
+        spu.setTenantId(AccessGuard.tenantId());
         spuMapper.insert(spu);
-        redisTemplate.delete("product:detail:" + spu.getId());
         syncToEs(spu, "INSERT");
     }
 
     public void updateSpu(ProductSpu spu) {
-        spuMapper.updateById(spu);
-        redisTemplate.delete("product:detail:" + spu.getId());
+        spu.setTenantId(AccessGuard.tenantId());
+        if (spuMapper.updateById(spu) != 1) throw new BizException(ErrorCode.NOT_FOUND);
         syncToEs(spu, "UPDATE");
     }
 
@@ -113,17 +106,23 @@ public class ProductService {
         ProductSpu spu = new ProductSpu();
         spu.setId(id);
         spu.setStatus(status);
-        spuMapper.updateById(spu);
+        spu.setTenantId(AccessGuard.tenantId());
+        if (spuMapper.updateById(spu) != 1) throw new BizException(ErrorCode.NOT_FOUND);
         ProductSpu full = spuMapper.selectById(id);
         if (full != null) syncToEs(full, status == 1 ? "INSERT" : "DELETE");
     }
 
     public void saveSku(ProductSku sku) {
+        if (spuMapper.selectById(sku.getSpuId()) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        sku.setId(null);
+        sku.setTenantId(AccessGuard.tenantId());
         skuMapper.insert(sku);
     }
 
     public void updateSku(ProductSku sku) {
-        skuMapper.updateById(sku);
+        if (sku.getSpuId() != null && spuMapper.selectById(sku.getSpuId()) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        sku.setTenantId(AccessGuard.tenantId());
+        if (skuMapper.updateById(sku) != 1) throw new BizException(ErrorCode.NOT_FOUND);
     }
 
     /** 商品变更同步到ES（替代Canal） */

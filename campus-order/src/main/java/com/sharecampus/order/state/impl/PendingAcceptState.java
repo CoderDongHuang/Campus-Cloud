@@ -11,6 +11,9 @@ public class PendingAcceptState implements OrderState {
         order.setWorkerId(workerId);
         order.setAcceptedTime(LocalDateTime.now());
     }
+    public void applyRefund(Order order) {
+        order.setStatus(OrderStatus.REFUNDING.name());
+    }
     public void cancel(Order order, String reason) {
         order.setStatus(OrderStatus.CANCELED.name());
         order.setCancelTime(LocalDateTime.now());

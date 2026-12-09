@@ -55,8 +55,36 @@ public class OrderController {
         return Result.success(orderService.myOrders(status, page, size, userId()));
     }
 
-    @PutMapping("/orders/{orderNo}/pay")
-    public Result<Void> pay(@PathVariable String orderNo) { orderService.pay(orderNo); return Result.success(); }
+    @PutMapping("/orders/{orderNo}/confirm")
+    public Result<Void> confirm(@PathVariable String orderNo) {
+        orderService.confirm(orderNo, userId());
+        return Result.success();
+    }
+
+    @GetMapping("/worker/orders")
+    public Result<List<Order>> workOrders(@RequestParam(defaultValue = "false") boolean pool,
+            @RequestParam(required = false) String status, @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        requireRole("WORKER");
+        return Result.success(orderService.workOrders(pool, status, page, size, userId()));
+    }
+
+    @GetMapping("/admin/orders")
+    public Result<List<Order>> adminOrders(@RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
+        requireRole("ADMIN");
+        return Result.success(orderService.adminOrders(status, page, size));
+    }
+
+    @GetMapping("/internal/state/{orderNo}")
+    public Result<String> resourceState(@PathVariable String orderNo) {
+        return Result.success(orderService.expireAndState(orderNo));
+    }
+
+    @GetMapping("/internal/review/{orderId}")
+    public Result<Order> reviewInfo(@PathVariable Long orderId) {
+        return Result.success(orderService.reviewInfo(orderId, userId()));
+    }
 
     @PutMapping("/orders/{orderNo}/cancel")
     public Result<Void> cancel(@PathVariable String orderNo, @RequestBody Map<String, String> body) {
@@ -81,6 +109,20 @@ public class OrderController {
         return Result.success();
     }
 
+    @PutMapping("/admin/orders/{orderNo}/assign")
+    public Result<Void> assign(@PathVariable String orderNo, @RequestBody Map<String, String> body) {
+        requireRole("ADMIN");
+        orderService.assign(orderNo, Long.valueOf(body.get("workerId")), body.get("reason"));
+        return Result.success();
+    }
+
+    @PutMapping("/worker/orders/{orderNo}/decline")
+    public Result<Void> decline(@PathVariable String orderNo, @RequestBody Map<String, String> body) {
+        requireRole("WORKER");
+        orderService.decline(orderNo, userId(), body.get("reason"));
+        return Result.success();
+    }
+
     @PutMapping("/worker/orders/{orderNo}/accept")
     public Result<Void> accept(@PathVariable String orderNo) { requireRole("WORKER"); orderService.accept(orderNo, userId()); return Result.success(); }
 
@@ -91,6 +133,13 @@ public class OrderController {
         if (UserContext.get() == null || !role.equals(UserContext.get().getUserType())) {
             throw new BizException(ErrorCode.FORBIDDEN);
         }
+    }
+
+    @GetMapping("/stats/tenant-today")
+    public Result<Long> tenantToday(@RequestParam Long tenantId) {
+        requireRole("ADMIN");
+        if (!java.util.Objects.equals(tenantId, com.sharecampus.common.security.AccessGuard.tenantId())) throw new BizException(ErrorCode.FORBIDDEN);
+        return Result.success(((Number) orderService.todayStats().get("todayOrders")).longValue());
     }
 
     @GetMapping("/stats/today")

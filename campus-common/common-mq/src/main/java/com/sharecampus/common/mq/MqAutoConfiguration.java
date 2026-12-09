@@ -31,6 +31,7 @@ public class MqAutoConfiguration {
                                          Jackson2JsonMessageConverter converter) {
         RabbitTemplate template = new RabbitTemplate(connectionFactory);
         template.setMessageConverter(converter);
+        template.setMandatory(true);
         return template;
     }
 

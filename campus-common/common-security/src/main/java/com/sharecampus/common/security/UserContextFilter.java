@@ -26,11 +26,13 @@ public class UserContextFilter implements Filter {
                          FilterChain chain) throws IOException, ServletException {
         HttpServletRequest httpRequest = (HttpServletRequest) request;
 
+        UserContext.clear();
         try {
             String userId = httpRequest.getHeader(HEADER_USER_ID);
-            if (userId != null && !"null".equals(userId) && !userId.isEmpty()) {
+            boolean trusted = GatewayAuthFilter.GATEWAY_KEY_VALUE.equals(httpRequest.getHeader(GatewayAuthFilter.GATEWAY_KEY_HEADER));
+            if (trusted && (userId != null || httpRequest.getHeader(HEADER_TENANT_ID) != null)) {
                 UserContext context = new UserContext();
-                context.setUserId(Long.valueOf(userId));
+                context.setUserId(parseLong(userId));
                 context.setTenantId(parseLong(httpRequest.getHeader(HEADER_TENANT_ID)));
                 context.setUserType(httpRequest.getHeader(HEADER_USER_TYPE));
                 context.setRoles(parseList(httpRequest.getHeader(HEADER_ROLES)));

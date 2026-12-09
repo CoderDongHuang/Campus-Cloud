@@ -6,6 +6,9 @@ const router = createRouter({
     { path: '/student', component: () => import('@/views/student/Home.vue'), meta: { title: '校享云' } },
     { path: '/student/service/:id', component: () => import('@/views/student/ServiceDetail.vue'), meta: { title: '服务详情' } },
     { path: '/student/order/confirm', component: () => import('@/views/student/OrderConfirm.vue'), meta: { title: '确认订单' } },
+    { path: '/student/addresses', component: () => import('@/views/student/Addresses.vue'), meta: { title: '地址簿' } },
+    { path: '/student/orders/:orderNo', component: () => import('@/views/student/OrderDetail.vue'), meta: { title: '订单详情' } },
+    { path: '/worker/orders/:orderNo', component: () => import('@/views/student/OrderDetail.vue'), meta: { title: '工单详情' } },
     { path: '/student/orders', component: () => import('@/views/student/Orders.vue'), meta: { title: '我的订单' } },
     { path: '/student/coupon', component: () => import('@/views/student/Coupon.vue'), meta: { title: '优惠券' } },
     { path: '/student/im/:sessionId', component: () => import('@/views/student/Chat.vue'), meta: { title: '消息' } },
@@ -16,16 +19,35 @@ const router = createRouter({
   ],
 })
 router.beforeEach((to, _from, next) => {
-  // 从URL参数收Token（跨端口跳转时Admin传过来）
-  const urlToken = to.query.token as string
-  if (urlToken) {
-    localStorage.setItem('accessToken', urlToken)
+  const fragment = new URLSearchParams(window.location.hash.slice(1))
+  const encodedSession = fragment.get('session')
+  if (encodedSession) {
+    try {
+      const session = JSON.parse(encodedSession)
+      for (const key of ['accessToken', 'refreshToken', 'userId', 'userType', 'nickname']) {
+        if (session[key] != null) localStorage.setItem(key, session[key])
+      }
+    } catch { localStorage.removeItem('accessToken') }
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
   }
-  const token = localStorage.getItem('accessToken')
-  if (!token) {
-    window.location.href = 'http://localhost:3000/login'
-  } else {
-    next()
+  // Accept existing access-token links and remove credentials from the address bar.
+  if (typeof to.query.token === 'string') {
+    localStorage.setItem('accessToken', to.query.token)
+    const query = { ...to.query }
+    delete query.token
+    next({ path: to.path, query, replace: true })
+    return
   }
+  if (!localStorage.getItem('accessToken')) {
+    const login = new URL('/login', window.location.href)
+    login.port = '3000'
+    window.location.assign(login.toString())
+    return
+  }
+  if (to.path.startsWith('/worker') && localStorage.getItem('userType') !== 'WORKER') {
+    next('/student')
+    return
+  }
+  next()
 })
 export default router

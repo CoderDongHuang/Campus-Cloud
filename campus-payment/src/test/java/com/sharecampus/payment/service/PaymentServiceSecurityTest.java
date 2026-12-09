@@ -70,24 +70,13 @@ class PaymentServiceSecurityTest {
 
     @Test
     void callbackRejectsInvalidSignatureAndReleasesLock() {
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.setIfAbsent(anyString(), anyString(), any())).thenReturn(true);
-        PayOrder payOrder = new PayOrder();
-        payOrder.setStatus("PAYING");
-        when(payOrderMapper.selectOne(any())).thenReturn(payOrder);
         when(paymentChannel.verifyCallback(anyMap())).thenReturn(false);
         assertThrows(BizException.class, () -> paymentService.handleCallback("trade-1", Map.of("x", "y")));
-        verify(redisTemplate).delete("pay:callback:trade-1");
-        verify(payOrderMapper, never()).updateById(any(PayOrder.class));
+        verifyNoInteractions(payOrderMapper);
     }
 
     @Test
     void rejectsNonPositiveRefundAmount() {
-        PayOrder payOrder = new PayOrder();
-        payOrder.setPayOrderNo("PAY-1");
-        payOrder.setStatus("PAY_SUCCESS");
-        payOrder.setAmount(new BigDecimal("10.00"));
-        when(payOrderMapper.selectOne(any())).thenReturn(payOrder);
         assertThrows(BizException.class,
                 () -> paymentService.refund("ORD-1", BigDecimal.ZERO, "reason"));
         verifyNoInteractions(paymentChannel, payRefundMapper);
@@ -101,8 +90,8 @@ class PaymentServiceSecurityTest {
         payOrder.setStatus("PAY_SUCCESS");
         payOrder.setAmount(new BigDecimal("10.00"));
         when(payOrderMapper.selectOne(any())).thenReturn(payOrder);
-        when(payRefundMapper.selectCount(any())).thenReturn(0L);
-        when(paymentChannel.refund(anyString(), any(), any(), anyString())).thenReturn("REF-1");
+        when(paymentChannel.refundWithId(anyString(), anyString(), any(), any(), anyString())).thenReturn("REF-1");
+        when(paymentChannel.queryRefund("REF-1")).thenReturn("SUCCESS");
         PayRefund refund = paymentService.refund("ORD-1", new BigDecimal("8.00"), "reason");
         assertEquals("REFUND_SUCCESS", refund.getStatus());
         verify(payRefundMapper).insert(refund);
@@ -116,12 +105,12 @@ class PaymentServiceSecurityTest {
         payOrder.setStatus("PAY_SUCCESS");
         payOrder.setAmount(new BigDecimal("10.00"));
         when(payOrderMapper.selectOne(any())).thenReturn(payOrder);
-        when(payRefundMapper.selectCount(any())).thenReturn(0L);
-        when(paymentChannel.refund(anyString(), any(), any(), anyString())).thenReturn("REF-1");
+        when(paymentChannel.refundWithId(anyString(), anyString(), any(), any(), anyString())).thenReturn("REF-1");
+        when(paymentChannel.queryRefund("REF-1")).thenReturn("SUCCESS");
 
         paymentService.refund("ORD-1", new BigDecimal("8.00"), "reason");
 
-        verify(paymentChannel).refund("TRADE-1", new BigDecimal("8.00"),
-                new BigDecimal("10.00"), "reason");
+        verify(paymentChannel).refundWithId(anyString(), eq("TRADE-1"), eq(new BigDecimal("8.00")),
+                eq(new BigDecimal("10.00")), eq("reason"));
     }
 }

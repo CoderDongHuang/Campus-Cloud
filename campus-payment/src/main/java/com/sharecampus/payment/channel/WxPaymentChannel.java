@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 微信支付渠道 — 生产环境启用 (@Profile("prod"))。
+ * 微信支付渠道 — 生产环境启用 (@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "campus.payment.provider", havingValue = "wxpay"))。
  *
  * <p><b>接入资质（需在微信商户平台申请）</b>：
  * <ul>
@@ -36,7 +36,7 @@ import java.util.TreeMap;
  */
 @Slf4j
 @Component
-@Profile("prod")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "campus.payment.provider", havingValue = "wxpay")
 public class WxPaymentChannel implements PaymentChannel {
 
     // ==================== 商户资质配置 ====================
@@ -171,7 +171,12 @@ public class WxPaymentChannel implements PaymentChannel {
 
         // ===== 微信支付 V3 退款申请 =====
         // POST https://api.mch.weixin.qq.com/v3/refund/domestic/refunds
-        String refundNo = "WXREF" + IdUtil.getSnowflake().nextIdStr();
+        return refundWithId("WXREF" + IdUtil.getSnowflake().nextIdStr(), channelTradeNo, amount, totalAmount, reason);
+    }
+
+    @Override
+    public String refundWithId(String refundNo, String channelTradeNo, BigDecimal amount, BigDecimal totalAmount, String reason) {
+        if (!hasCredentials()) throw new IllegalStateException("微信商户资质未配置");
         long amountInFen;
         long totalAmountInFen;
         try {
@@ -209,10 +214,10 @@ public class WxPaymentChannel implements PaymentChannel {
                 log.info("微信退款: tradeNo={}, amount={}分, refundNo={}, status={}",
                         channelTradeNo, amountInFen, refundNo, status);
             } else {
-                log.error("微信退款失败: status={}, body={}", resp.getStatus(), resp.body());
+                throw new IllegalStateException("微信退款失败 HTTP " + resp.getStatus());
             }
         } catch (Exception e) {
-            log.error("微信退款异常: tradeNo={}", channelTradeNo, e);
+            throw new IllegalStateException("微信退款失败", e);
         }
         return refundNo;
     }
@@ -266,7 +271,7 @@ public class WxPaymentChannel implements PaymentChannel {
             return Base64.getEncoder().encodeToString(sign.sign());
         } catch (Exception e) {
             log.error("RSA签名失败", e);
-            return "";
+            throw new IllegalStateException("微信签名失败", e);
         }
     }
 

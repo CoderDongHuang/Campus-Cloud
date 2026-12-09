@@ -20,4 +20,5 @@ public class UserCoupon extends BaseEntity {
     private LocalDateTime expireTime;
     private String usedOrderNo;
     private LocalDateTime usedTime;
+    private LocalDateTime lockedTime;
 }

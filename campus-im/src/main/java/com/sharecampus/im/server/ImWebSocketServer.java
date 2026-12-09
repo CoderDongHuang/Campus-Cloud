@@ -22,6 +22,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class ImWebSocketServer {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sharecampus.common.security.JwtTokenProvider jwt;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sharecampus.im.service.ImService imService;
+
     @Value("${im.websocket.port:9090}")
     private int port;
 
@@ -47,7 +52,7 @@ public class ImWebSocketServer {
                                         .addLast(new ChunkedWriteHandler())
                                         .addLast(new HttpObjectAggregator(65536))
                                         .addLast(new WebSocketServerProtocolHandler("/ws"))
-                                        .addLast(new ImMessageHandler());
+                                        .addLast(new ImMessageHandler(jwt, imService));
                             }
                         });
                 ChannelFuture future = bootstrap.bind(port).sync();
@@ -66,32 +71,37 @@ public class ImWebSocketServer {
     }
 
     /** 消息处理器 — JSON 格式: {"receiverId":10001,"content":"hello"} */
-    @ChannelHandler.Sharable
     public static class ImMessageHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
-        private static final com.fasterxml.jackson.databind.ObjectMapper mapper =
-                new com.fasterxml.jackson.databind.ObjectMapper();
-
+        private final com.sharecampus.common.security.JwtTokenProvider jwt;
+        private final com.sharecampus.im.service.ImService service;
+        private String token;
+        public ImMessageHandler(com.sharecampus.common.security.JwtTokenProvider jwt,
+                com.sharecampus.im.service.ImService service) {
+            this.jwt = jwt;
+            this.service = service;
+        }
         @Override
-        protected void channelRead0(ChannelHandlerContext ctx, TextWebSocketFrame frame) {
+        protected void channelRead0(ChannelHandlerContext context, TextWebSocketFrame frame) {
             try {
-                String payload = frame.text();
-                @SuppressWarnings("unchecked")
-                java.util.Map<String, Object> msg = mapper.readValue(payload, java.util.Map.class);
-                Long receiverId = msg.get("receiverId") != null ? ((Number) msg.get("receiverId")).longValue() : null;
-                if (receiverId == null) { ctx.writeAndFlush(new TextWebSocketFrame("{\"error\":\"缺少receiverId\"}")); return; }
-
-                Channel receiverChannel = USER_CHANNELS.get(receiverId);
-                if (receiverChannel != null && receiverChannel.isActive()) {
-                    receiverChannel.writeAndFlush(new TextWebSocketFrame(payload));
-                } else {
-                    ImMessageRouter.saveOffline(receiverId, payload);
+                var data = cn.hutool.json.JSONUtil.parseObj(frame.text());
+                if (data.containsKey("token")) token = data.getStr("token");
+                if (token == null || !jwt.validateToken(token) || jwt.isRefreshToken(token)) {
+                    context.close();
+                    return;
                 }
-                ctx.writeAndFlush(new TextWebSocketFrame("{\"status\":\"ok\"}"));
-            } catch (Exception e) {
-                ctx.writeAndFlush(new TextWebSocketFrame("{\"error\":\"消息格式错误\"}"));
+                com.sharecampus.common.security.UserContext.set(jwt.parseToken(token));
+                if (!data.containsKey("sessionId")) {
+                    context.writeAndFlush(new TextWebSocketFrame("{\"status\":\"authenticated\"}"));
+                    return;
+                }
+                var input = cn.hutool.json.JSONUtil.toBean(data, com.sharecampus.im.entity.ImMessage.class);
+                var saved = service.saveMessage(input);
+                context.writeAndFlush(new TextWebSocketFrame(cn.hutool.json.JSONUtil.toJsonStr(saved)));
+            } catch (Exception failure) {
+                context.writeAndFlush(new TextWebSocketFrame("{\"error\":\"消息发送失败\"}"));
+            } finally {
+                com.sharecampus.common.security.UserContext.clear();
             }
         }
-        @Override public void handlerAdded(ChannelHandlerContext ctx) { log.debug("连接建立: {}", ctx.channel().id()); }
-        @Override public void handlerRemoved(ChannelHandlerContext ctx) { log.debug("连接断开: {}", ctx.channel().id()); }
     }
 }

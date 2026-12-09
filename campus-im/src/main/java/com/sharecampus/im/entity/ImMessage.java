@@ -17,6 +17,9 @@ import java.util.Date;
 public class ImMessage {
     @Id
     private String id;
+    private Long tenantId;
+    private Long receiverId;
+    private Date readAt;
     private String sessionId;
     private Long senderId;
     private String senderType;

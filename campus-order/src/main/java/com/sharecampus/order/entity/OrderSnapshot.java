@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 @Data
 @TableName("t_order_snapshot")
 public class OrderSnapshot {
+    @com.baomidou.mybatisplus.annotation.TableId(type = com.baomidou.mybatisplus.annotation.IdType.INPUT)
     private Long snapshotId;
     private Long orderId;
     private Long tenantId;

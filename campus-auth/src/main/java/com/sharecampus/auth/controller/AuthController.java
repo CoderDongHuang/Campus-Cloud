@@ -43,9 +43,8 @@ public class AuthController {
 
     /** 发送验证码 */
     @PostMapping("/sms/send")
-    public Result<Void> sendSms(@RequestBody Map<String, String> body) {
-        authService.sendSmsCode(body.get("phone"));
-        return Result.success();
+    public Result<Map<String, String>> sendSms(@RequestBody Map<String, String> body) {
+        return Result.success(authService.sendSmsCode(body.get("phone")));
     }
 
     /** 刷新 Token */

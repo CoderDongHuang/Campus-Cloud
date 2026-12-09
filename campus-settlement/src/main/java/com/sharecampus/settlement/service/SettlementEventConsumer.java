@@ -34,7 +34,7 @@ public class SettlementEventConsumer {
             BigDecimal amount = new BigDecimal(parts[3]);
             Long categoryId = parts.length > 4 ? Long.valueOf(parts[4]) : 1L;
 
-            settlementService.createSettlement(orderId, orderNo, workerId, amount, categoryId);
+            msg.withTenant(() -> settlementService.createSettlement(orderId, orderNo, workerId, amount, categoryId));
             log.info("分账单创建成功: orderNo={}, workerAmount={}", orderNo, amount);
         } catch (Exception e) {
             log.error("结算处理失败: {}", msg.getData(), e);

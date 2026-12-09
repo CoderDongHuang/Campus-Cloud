@@ -1,0 +1,155 @@
+package com.sharecampus.payment.service;
+import com.sharecampus.payment.entity.*;
+import com.sharecampus.payment.mapper.*;
+import com.sharecampus.common.security.*;
+import com.sharecampus.common.core.exception.*;
+import com.sharecampus.common.core.model.Result;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.*;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.*;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.mybatis.spring.annotation.MapperScan;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.sharecampus.common.mybatis.MybatisPlusConfig;
+import javax.sql.DataSource;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+@SpringJUnitConfig(PaymentFlowIntegrationTest.Config.class)
+class PaymentFlowIntegrationTest {
+    @Configuration
+    @EnableTransactionManagement
+    @MapperScan("com.sharecampus.payment.mapper")
+    @Import({PaymentService.class, MybatisPlusConfig.class})
+    static class Config {
+        @Bean DataSource dataSource() {
+            String mysqlBase = System.getProperty("campus.test.mysql.base-url");
+            if (mysqlBase != null) {
+                return new DriverManagerDataSource(mysqlBase + "/campus_flow_test_payment?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai",
+                        "root", System.getenv("CAMPUS_TEST_MYSQL_PASSWORD"));
+            }
+            return new DriverManagerDataSource("jdbc:h2:mem:payment-flow;MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000", "sa", "");
+        }
+        @Bean JdbcTemplate jdbcTemplate(DataSource source) { return new JdbcTemplate(source); }
+        @Bean PlatformTransactionManager transactionManager(DataSource source) { return new DataSourceTransactionManager(source); }
+        @Bean org.apache.ibatis.session.SqlSessionFactory sqlSessionFactory(DataSource source, MybatisPlusConfig config) throws Exception {
+            MybatisSqlSessionFactoryBean factory = new MybatisSqlSessionFactoryBean();
+            factory.setDataSource(source);
+            factory.setGlobalConfig(new com.baomidou.mybatisplus.core.config.GlobalConfig()
+                    .setMetaObjectHandler(new com.sharecampus.common.mybatis.AutoFillMetaObjectHandler()));
+            factory.setPlugins(config.mybatisPlusInterceptor());
+            com.baomidou.mybatisplus.core.MybatisConfiguration configuration = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+            configuration.setMapUnderscoreToCamelCase(true);
+            factory.setConfiguration(configuration);
+            return factory.getObject();
+        }
+        @Bean com.sharecampus.payment.channel.PaymentChannel channel() { return mock(com.sharecampus.payment.channel.PaymentChannel.class); }
+        @Bean com.sharecampus.common.mq.MqSender sender() { return mock(com.sharecampus.common.mq.MqSender.class); }
+        @Bean org.springframework.data.redis.core.StringRedisTemplate redis() { return mock(org.springframework.data.redis.core.StringRedisTemplate.class); }
+        @Bean com.sharecampus.payment.feign.OrderPaymentClient orderClient() { return mock(com.sharecampus.payment.feign.OrderPaymentClient.class); }
+    }
+    @Autowired PaymentService service;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired com.sharecampus.payment.channel.PaymentChannel channel;
+    @Autowired com.sharecampus.common.mq.MqSender sender;
+    @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
+    @Autowired com.sharecampus.payment.feign.OrderPaymentClient orderClient;
+    @BeforeEach void prepare() {
+        UserContext.clear();
+        if (System.getProperty("campus.test.mysql.base-url") == null) {
+            jdbc.execute("DROP ALL OBJECTS");
+        } else {
+            for (String table : jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()", String.class)) {
+                jdbc.execute("DROP TABLE `" + table + "`");
+            }
+        }
+        new ResourceDatabasePopulator(new ClassPathResource("flow-schema.sql")).execute(jdbc.getDataSource());
+        identity(7L, 3L, "STUDENT");
+        reset(channel, sender, redis, orderClient);
+    }
+    @AfterEach void cleanup() { UserContext.clear(); }
+    private static void identity(Long userId, Long tenantId, String type) {
+        UserContext context = new UserContext();
+        context.setUserId(userId); context.setTenantId(tenantId); context.setUserType(type); UserContext.set(context);
+    }
+
+    private void configureMock() {
+        when(orderClient.paymentInfo(anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+            Result.success(Map.of("orderId","1","userId","7","amount","12.50")));
+        when(channel.channelName()).thenReturn("mock");
+        when(channel.pay(anyString(),any(),anyString())).thenReturn("MOCK-PAY");
+        when(channel.refundWithId(anyString(),anyString(),any(),any(),anyString())).thenAnswer(invocation -> "MOCK-"+invocation.getArgument(0));
+        when(channel.queryRefund(anyString())).thenReturn("SUCCESS");
+    }
+    @Test void mockPaymentCompletesAndRepeatedRequestReusesRow() {
+        configureMock();
+        var first=service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        var second=service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        assertEquals("PAY_SUCCESS",first.getStatus()); assertEquals(first.getId(),second.getId());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+        verify(sender,times(1)).send(anyString(),anyString(),any());
+    }
+    @Test void repeatedRefundReturnsPersistedSuccess() {
+        configureMock(); service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        var first=service.refund("ORD-1",new BigDecimal("12.50"),"reason");
+        var second=service.refund("ORD-1",new BigDecimal("12.50"),"reason");
+        assertEquals("REFUND_SUCCESS",first.getStatus()); assertEquals(first.getId(),second.getId());
+        verify(channel,times(1)).refundWithId(anyString(),anyString(),any(),any(),anyString());
+    }
+    @Test void failedRefundRetainsSameProviderIdempotencyKey() {
+        configureMock(); service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        when(channel.refundWithId(anyString(),anyString(),any(),any(),anyString()))
+            .thenThrow(new IllegalStateException("offline")).thenReturn("MOCK-RECOVERED");
+        var first=service.refund("ORD-1",new BigDecimal("12.50"),"reason");
+        assertEquals("REFUND_FAILED",first.getStatus());
+        var second=service.refund("ORD-1",new BigDecimal("12.50"),"reason");
+        assertEquals(first.getRefundNo(),second.getRefundNo()); assertEquals("REFUND_SUCCESS",second.getStatus());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM pay_refund",Integer.class));
+    }
+    @Test void mockCallbackCannotFabricateSuccess() {
+        configureMock(); assertThrows(BizException.class, () -> service.handleCallback("unknown",Map.of()));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+    }
+    @Test void concurrentPaymentRequestsCreateOnePayment() throws Exception {
+        configureMock();
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        Callable<Long> request=() -> {
+            identity(7L,3L,"STUDENT");
+            try { return service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L).getId(); }
+            finally { UserContext.clear(); }
+        };
+        try {
+            Future<Long> first=executor.submit(request);Future<Long> second=executor.submit(request);
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+        } finally { executor.shutdownNow(); }
+    }
+    @Test void paymentQueryEnforcesOwnerAndTenant() {
+        configureMock(); service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        assertThrows(BizException.class, () -> service.query("ORD-1",8L));
+        identity(7L,4L,"STUDENT"); assertThrows(BizException.class, () -> service.query("ORD-1",7L));
+    }
+
+    @Test void fullyDiscountedOrderCanRefundWithoutChannelTransfer() {
+        configureMock();
+        when(orderClient.paymentInfo(anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+            Result.success(Map.of("orderId","1","userId","7","amount","0.00")));
+        service.pay(1L,"ORD-FREE",BigDecimal.ZERO,7L);
+        assertEquals("REFUND_SUCCESS",service.refund("ORD-FREE",BigDecimal.ZERO,"cancel").getStatus());
+        verify(channel,never()).refundWithId(anyString(),anyString(),any(),any(),anyString());
+    }
+
+}

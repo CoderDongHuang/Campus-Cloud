@@ -58,6 +58,19 @@ public class GatewayAuthFilter implements Filter {
             return;
         }
 
+        UserContext context = UserContext.get();
+        boolean adminPath = path.contains("/admin/") || path.endsWith("/admin");
+        boolean workerPath = path.startsWith("/api/v1/order/worker/")
+                || path.startsWith("/api/v1/settlement/") && !adminPath;
+        if (!path.contains("/internal/") && (context == null || context.getUserId() == null
+                || adminPath && !"ADMIN".equals(context.getUserType())
+                || workerPath && !"WORKER".equals(context.getUserType()))) {
+            HttpServletResponse httpResponse = (HttpServletResponse) response;
+            httpResponse.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            httpResponse.setContentType("application/json;charset=UTF-8");
+            httpResponse.getWriter().write("{\"code\":403,\"message\":\"无权访问\",\"data\":null}");
+            return;
+        }
         chain.doFilter(request, response);
     }
 

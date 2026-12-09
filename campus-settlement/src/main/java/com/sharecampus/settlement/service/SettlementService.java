@@ -27,15 +27,25 @@ public class SettlementService {
     private final WorkerWalletMapper walletMapper;
     private final WithdrawApplyMapper withdrawMapper;
     private final SettlementConfigMapper configMapper;
+    private final WalletLedgerMapper ledgerMapper;
+    private final PayoutChannel payoutChannel;
 
-    /** 支付成功 → 创建分账单 */
+    /** 验收通过 → 创建分账单 */
     @Transactional
     public void createSettlement(Long orderId, String orderNo, Long workerId, BigDecimal amount, Long categoryId) {
+        if (workerId == null || workerId <= 0 || amount == null || amount.signum() < 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        WorkerWallet wallet = lockedWallet(workerId);
+        if (settlementOrderMapper.selectCount(new LambdaQueryWrapper<SettlementOrder>()
+                .eq(SettlementOrder::getOrderId, orderId)) > 0) return;
         // 查分账规则
         SettlementConfig config = configMapper.selectOne(
                 new LambdaQueryWrapper<SettlementConfig>().eq(SettlementConfig::getCategoryId, categoryId));
         BigDecimal platformRate = config != null ? config.getPlatformRate() : new BigDecimal("0.15");
-        BigDecimal workerRate = new BigDecimal("1.00").subtract(platformRate);
+        if (platformRate == null || platformRate.signum() < 0 || platformRate.compareTo(BigDecimal.ONE) > 0) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
 
         SettlementOrder settlement = new SettlementOrder();
         settlement.setOrderId(orderId);
@@ -44,19 +54,18 @@ public class SettlementService {
         settlement.setTotalAmount(amount);
         settlement.setCommissionRate(platformRate);
         settlement.setPlatformCommission(amount.multiply(platformRate).setScale(2, RoundingMode.HALF_UP));
-        settlement.setWorkerAmount(amount.multiply(workerRate).setScale(2, RoundingMode.HALF_UP));
+        settlement.setWorkerAmount(amount.subtract(settlement.getPlatformCommission()));
         settlement.setStatus("WAIT_SETTLE");
         settlementOrderMapper.insert(settlement);
 
         // 增加待结算余额
-        WorkerWallet wallet = getOrCreateWallet(workerId);
         wallet.setPendingAmount(wallet.getPendingAmount().add(settlement.getWorkerAmount()));
         walletMapper.updateById(wallet);
+        ledger(wallet, "ORDER:" + orderId, "PENDING", settlement.getWorkerAmount());
     }
 
     /** T+1 定时结算 — 待结算 → 可提现 （每天凌晨 2 点执行） */
     @Transactional
-    @com.xxl.job.core.handler.annotation.XxlJob("dailySettlement")
     public void dailySettlement() {
         List<SettlementOrder> pendingList = settlementOrderMapper.selectList(
                 new LambdaQueryWrapper<SettlementOrder>()
@@ -64,25 +73,28 @@ public class SettlementService {
                         .le(SettlementOrder::getCreateTime, LocalDateTime.now().toLocalDate()));
 
         for (SettlementOrder s : pendingList) {
-            s.setStatus("SETTLED");
-            s.setSettledTime(LocalDateTime.now());
-            settlementOrderMapper.updateById(s);
-
-            WorkerWallet wallet = walletMapper.selectById(s.getUserId());
-            if (wallet != null) {
-                wallet.setPendingAmount(wallet.getPendingAmount().subtract(s.getWorkerAmount()));
-                wallet.setAvailableAmount(wallet.getAvailableAmount().add(s.getWorkerAmount()));
-                wallet.setTotalEarned(wallet.getTotalEarned().add(s.getWorkerAmount()));
-                walletMapper.updateById(wallet);
-            }
+            WorkerWallet wallet = lockedWallet(s.getUserId());
+            int changed = settlementOrderMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SettlementOrder>()
+                    .eq(SettlementOrder::getId, s.getId()).eq(SettlementOrder::getStatus, "WAIT_SETTLE")
+                    .set(SettlementOrder::getStatus, "SETTLED").set(SettlementOrder::getSettledTime, LocalDateTime.now()));
+            if (changed == 0) continue;
+            if (wallet.getPendingAmount().compareTo(s.getWorkerAmount()) < 0) throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
+            wallet.setPendingAmount(wallet.getPendingAmount().subtract(s.getWorkerAmount()));
+            wallet.setAvailableAmount(wallet.getAvailableAmount().add(s.getWorkerAmount()));
+            wallet.setTotalEarned(wallet.getTotalEarned().add(s.getWorkerAmount()));
+            walletMapper.updateById(wallet);
+            ledger(wallet, "SETTLE:" + s.getOrderId(), "AVAILABLE", s.getWorkerAmount());
         }
         log.info("T+1结算完成: {} 笔", pendingList.size());
     }
 
-    /** 师傅申请提现（乐观锁） */
+    /** 师傅申请提现，钱包行锁保护冻结和流水。 */
     @Transactional
     public WithdrawApply applyWithdraw(Long userId, BigDecimal amount) {
-        WorkerWallet wallet = walletMapper.selectById(userId);
+        if (amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 2) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        WorkerWallet wallet = lockedWallet(userId);
         if (wallet == null || wallet.getAvailableAmount().compareTo(amount) < 0) {
             throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
         }
@@ -95,10 +107,11 @@ public class SettlementService {
         apply.setWithdrawNo("WD" + IdUtil.getSnowflake().nextIdStr());
         apply.setUserId(userId);
         apply.setAmount(amount);
-        apply.setChannel("WECHAT_WALLET");
+        apply.setChannel(payoutChannel.name());
         apply.setStatus("PENDING");
         apply.setApplyTime(LocalDateTime.now());
         withdrawMapper.insert(apply);
+        ledger(wallet, "FREEZE:" + apply.getWithdrawNo(), "FREEZE", amount);
         return apply;
     }
 
@@ -111,26 +124,84 @@ public class SettlementService {
     public List<WithdrawApply> pendingWithdraws() {
         return withdrawMapper.selectList(
                 new LambdaQueryWrapper<WithdrawApply>()
-                        .eq(WithdrawApply::getStatus, "PENDING")
+                        .in(WithdrawApply::getStatus, "PENDING", "FAILED")
                         .orderByDesc(WithdrawApply::getApplyTime));
     }
 
     /** 审核通过提现 */
     @Transactional
     public void approveWithdraw(Long id) {
-        WithdrawApply apply = withdrawMapper.selectById(id);
-        if (apply == null || !"PENDING".equals(apply.getStatus())) return;
-        apply.setStatus("APPROVED");
+        WithdrawApply apply = lockWithdraw(id);
+        if ("PAID".equals(apply.getStatus()) || "APPROVED".equals(apply.getStatus())) return;
+        if (!List.of("PENDING", "FAILED").contains(apply.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        WorkerWallet wallet = lockedWallet(apply.getUserId());
+        if (wallet.getFrozenAmount().compareTo(apply.getAmount()) < 0) throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
+        apply.setAuditTime(LocalDateTime.now());
+        try {
+            apply.setChannelTradeNo(payoutChannel.transfer(apply.getWithdrawNo(), apply.getUserId(), apply.getAmount()));
+        } catch (RuntimeException exception) {
+            apply.setStatus("FAILED");
+            withdrawMapper.updateById(apply);
+            return;
+        }
+        apply.setStatus("PAID");
+        apply.setCompleteTime(LocalDateTime.now());
+        wallet.setFrozenAmount(wallet.getFrozenAmount().subtract(apply.getAmount()));
+        wallet.setWithdrawnAmount(wallet.getWithdrawnAmount().add(apply.getAmount()));
+        walletMapper.updateById(wallet);
+        withdrawMapper.updateById(apply);
+        ledger(wallet, "PAYOUT:" + apply.getWithdrawNo(), "PAYOUT", apply.getAmount());
+    }
+
+    @Transactional
+    public void rejectWithdraw(Long id, String reason) {
+        WithdrawApply apply = lockWithdraw(id);
+        if ("REJECTED".equals(apply.getStatus())) return;
+        if (!"PENDING".equals(apply.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        WorkerWallet wallet = lockedWallet(apply.getUserId());
+        if (wallet.getFrozenAmount().compareTo(apply.getAmount()) < 0) throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
+        wallet.setFrozenAmount(wallet.getFrozenAmount().subtract(apply.getAmount()));
+        wallet.setAvailableAmount(wallet.getAvailableAmount().add(apply.getAmount()));
+        walletMapper.updateById(wallet);
+        apply.setStatus("REJECTED");
+        apply.setAuditRemark(reason);
         apply.setAuditTime(LocalDateTime.now());
         withdrawMapper.updateById(apply);
+        ledger(wallet, "UNFREEZE:" + apply.getWithdrawNo(), "UNFREEZE", apply.getAmount());
+    }
 
-        WorkerWallet wallet = walletMapper.selectById(apply.getUserId());
-        if (wallet != null) {
-            wallet.setFrozenAmount(wallet.getFrozenAmount().subtract(apply.getAmount()));
-            wallet.setWithdrawnAmount(wallet.getWithdrawnAmount().add(apply.getAmount()));
-            walletMapper.updateById(wallet);
-        }
-        log.info("提现审核通过: withdrawNo={}, amount={}", apply.getWithdrawNo(), apply.getAmount());
+    private WithdrawApply lockWithdraw(Long id) {
+        WithdrawApply apply = withdrawMapper.selectOne(new LambdaQueryWrapper<WithdrawApply>()
+                .eq(WithdrawApply::getId, id).last("FOR UPDATE"));
+        if (apply == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return apply;
+    }
+
+    public List<WalletLedger> ledgerList(Long userId) {
+        return ledgerMapper.selectList(new LambdaQueryWrapper<WalletLedger>().eq(WalletLedger::getUserId, userId)
+                .orderByDesc(WalletLedger::getCreateTime).last("LIMIT 100"));
+    }
+
+    public List<WithdrawApply> withdrawals(Long userId) {
+        return withdrawMapper.selectList(new LambdaQueryWrapper<WithdrawApply>().eq(WithdrawApply::getUserId, userId)
+                .orderByDesc(WithdrawApply::getCreateTime).last("LIMIT 100"));
+    }
+
+    private void ledger(WorkerWallet wallet, String eventKey, String type, BigDecimal amount) {
+        WalletLedger row = new WalletLedger();
+        row.setUserId(wallet.getUserId());
+        row.setEventKey(eventKey);
+        row.setType(type);
+        row.setAmount(amount);
+        row.setAvailableAfter(wallet.getAvailableAmount());
+        row.setFrozenAfter(wallet.getFrozenAmount());
+        row.setPendingAfter(wallet.getPendingAmount());
+        ledgerMapper.insert(row);
+    }
+
+    private WorkerWallet lockedWallet(Long userId) {
+        walletMapper.ensureWallet(userId, com.sharecampus.common.security.AccessGuard.tenantId());
+        return walletMapper.lock(userId);
     }
 
     /** 收入明细 */
@@ -142,18 +213,7 @@ public class SettlementService {
     }
 
     private WorkerWallet getOrCreateWallet(Long userId) {
-        WorkerWallet wallet = walletMapper.selectById(userId);
-        if (wallet == null) {
-            wallet = new WorkerWallet();
-            wallet.setUserId(userId);
-            wallet.setPendingAmount(BigDecimal.ZERO);
-            wallet.setAvailableAmount(BigDecimal.ZERO);
-            wallet.setFrozenAmount(BigDecimal.ZERO);
-            wallet.setWithdrawnAmount(BigDecimal.ZERO);
-            wallet.setTotalEarned(BigDecimal.ZERO);
-            wallet.setVersion(0);
-            walletMapper.insert(wallet);
-        }
-        return wallet;
+        walletMapper.ensureWallet(userId, com.sharecampus.common.security.AccessGuard.tenantId());
+        return walletMapper.selectById(userId);
     }
 }

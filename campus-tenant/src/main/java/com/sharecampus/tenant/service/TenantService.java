@@ -28,6 +28,8 @@ public class TenantService {
 
     /** 学校注册 */
     public void register(Tenant tenant) {
+        tenant.setId(cn.hutool.core.util.IdUtil.getSnowflake().nextId());
+        tenant.setExpireTime(null);
         tenant.setStatus(0); // 待审核
         tenantMapper.insert(tenant);
         log.info("租户注册: name={}", tenant.getName());
@@ -42,9 +44,10 @@ public class TenantService {
 
     /** 审核通过 */
     public void audit(Long id, boolean approved) {
+        requirePlatformAdmin();
         Tenant tenant = tenantMapper.selectById(id);
         if (tenant == null) throw new BizException(ErrorCode.TENANT_NOT_FOUND);
-        tenant.setStatus(approved ? 1 : 2);
+        tenant.setStatus(approved ? 1 : 4);
         if (approved) tenant.setExpireTime(LocalDate.now().plusYears(1));
         tenantMapper.updateById(tenant);
         log.info("租户审核: id={}, status={}", id, tenant.getStatus());
@@ -52,6 +55,7 @@ public class TenantService {
 
     /** 租户列表（超管） */
     public List<Tenant> listAll() {
+        requirePlatformAdmin();
         return tenantMapper.selectList(new LambdaQueryWrapper<Tenant>().orderByDesc(Tenant::getCreateTime));
     }
 
@@ -62,22 +66,56 @@ public class TenantService {
 
     /** 租户用量概览（Feign 查 order-service 获取今日订单量） */
     public java.util.Map<String, Object> getUsage(Long tenantId) {
-        long todayOrders = 0;
-        try {
-            var result = orderFeignClient.tenantTodayOrders(tenantId);
-            if (result != null && result.getData() != null) {
-                todayOrders = result.getData();
-            }
-        } catch (Exception e) {
-            log.warn("查询租户今日订单量失败(降级为0): tenantId={}", tenantId, e);
+        com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
+        var result = orderFeignClient.tenantTodayOrders(tenantId);
+        if (result.getCode() != 200 || result.getData() == null) throw new BizException(ErrorCode.INTERNAL_ERROR);
+        return java.util.Map.of("tenantId", tenantId, "todayOrders", result.getData(), "storageMeasurement", "PENDING");
+    }
+
+    public void requireActive(Long tenantId) {
+        if (tenantId == null || tenantId == 0L) return;
+        Tenant tenant = current(tenantId);
+        if (tenant.getStatus() == null || !java.util.List.of(1, 2).contains(tenant.getStatus()) || tenant.getExpireTime() == null
+                || tenant.getExpireTime().isBefore(LocalDate.now())) throw new BizException(ErrorCode.TENANT_EXPIRED);
+    }
+
+    public java.util.Map<String, Integer> policy(Long tenantId) {
+        requireActive(tenantId);
+        if (tenantId == null || tenantId == 0L) return java.util.Map.of("maxOrders", Integer.MAX_VALUE, "maxWorkers", Integer.MAX_VALUE);
+        Tenant tenant = current(tenantId);
+        TenantPackage plan = tenant.getPackageId() == null ? null : packageMapper.selectById(tenant.getPackageId());
+        if (plan == null || !Integer.valueOf(1).equals(plan.getStatus()) || plan.getMaxOrders() == null || plan.getMaxWorkers() == null) {
+            throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "请先配置有效租户套餐");
         }
-        return java.util.Map.of("tenantId", tenantId, "todayOrders", todayOrders, "storageUsedMb", 0);
+        return java.util.Map.of("maxOrders", plan.getMaxOrders(), "maxWorkers", plan.getMaxWorkers());
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public void renew(Long id, Long packageId, int months) {
+        requirePlatformAdmin();
+        if (months < 1 || months > 36) throw new BizException(ErrorCode.PARAM_ERROR);
+        TenantPackage plan = packageMapper.selectById(packageId);
+        if (plan == null || !Integer.valueOf(1).equals(plan.getStatus())) throw new BizException(ErrorCode.PARAM_ERROR);
+        Tenant tenant = tenantMapper.selectOne(new LambdaQueryWrapper<Tenant>().eq(Tenant::getId, id).last("FOR UPDATE"));
+        if (tenant == null) throw new BizException(ErrorCode.TENANT_NOT_FOUND);
+        LocalDate start = tenant.getExpireTime() != null && tenant.getExpireTime().isAfter(LocalDate.now()) ? tenant.getExpireTime() : LocalDate.now();
+        tenant.setPackageId(packageId);
+        tenant.setExpireTime(start.plusMonths(months));
+        tenant.setStatus(1);
+        tenantMapper.updateById(tenant);
+    }
+
+    public void requirePlatformAdmin() {
+        com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
+        if (com.sharecampus.common.security.AccessGuard.tenantId() != 0) throw new BizException(ErrorCode.FORBIDDEN);
     }
 
     /** 变更租户状态 */
     public void updateStatus(Long id, Integer status) {
+        requirePlatformAdmin();
         Tenant tenant = tenantMapper.selectById(id);
         if (tenant == null) throw new BizException(ErrorCode.TENANT_NOT_FOUND);
+        if (status == null || !java.util.List.of(0, 1, 2, 3, 4).contains(status)) throw new BizException(ErrorCode.PARAM_ERROR);
         tenant.setStatus(status);
         tenantMapper.updateById(tenant);
     }
