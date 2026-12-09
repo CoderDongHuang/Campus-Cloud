@@ -1,0 +1,415 @@
+package com.sharecampus.order.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.exception.ErrorCode;
+import com.sharecampus.common.core.model.Result;
+import com.sharecampus.common.security.AccessGuard;
+import com.sharecampus.common.security.UserContext;
+import com.sharecampus.order.OrderIdGenerator;
+import com.sharecampus.order.entity.*;
+import com.sharecampus.order.feign.UserOrderClient;
+import com.sharecampus.order.mapper.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+@Service
+@RequiredArgsConstructor
+public class MaintenanceService {
+    private final MaintenanceSpaceMapper spaces;
+    private final CampusAssetMapper assets;
+    private final MaintenanceSlaPolicyMapper policies;
+    private final MaintenanceRequestMapper requests;
+    private final MaintenanceLogMapper logs;
+    private final UserOrderClient users;
+    private final OrderIdGenerator ids;
+
+    public List<MaintenanceSpace> spaces(Long parentId) {
+        return spaces.selectList(new LambdaQueryWrapper<MaintenanceSpace>()
+                .eq(parentId != null, MaintenanceSpace::getParentId, parentId)
+                .eq(MaintenanceSpace::getStatus, "ACTIVE").orderByAsc(MaintenanceSpace::getSpaceCode));
+    }
+
+    @Transactional
+    public MaintenanceSpace saveSpace(MaintenanceSpace space) {
+        AccessGuard.requireRole("ADMIN");
+        requireText(space.getSpaceCode(), 64);
+        requireText(space.getName(), 120);
+        if (!List.of("SCHOOL", "CAMPUS", "BUILDING", "ROOM", "AREA").contains(space.getSpaceType())) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        if (space.getParentId() != null && spaces.selectById(space.getParentId()) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        if (space.getId() == null) {
+            space.setId(ids.nextId());
+            space.setStatus("ACTIVE");
+            try { spaces.insert(space); } catch (DuplicateKeyException duplicate) { throw new BizException(ErrorCode.PARAM_ERROR); }
+        } else {
+            MaintenanceSpace current = spaces.selectById(space.getId());
+            if (current == null) throw new BizException(ErrorCode.NOT_FOUND);
+            current.setParentId(space.getParentId());
+            current.setSpaceType(space.getSpaceType());
+            current.setSpaceCode(space.getSpaceCode());
+            current.setName(space.getName());
+            current.setLocationDesc(space.getLocationDesc());
+            try { spaces.updateById(current); } catch (DuplicateKeyException duplicate) { throw new BizException(ErrorCode.PARAM_ERROR); }
+            space = current;
+        }
+        return space;
+    }
+
+    public List<CampusAsset> assets(Long spaceId) {
+        return assets.selectList(new LambdaQueryWrapper<CampusAsset>()
+                .eq(spaceId != null, CampusAsset::getSpaceId, spaceId)
+                .eq(CampusAsset::getStatus, "ACTIVE").orderByAsc(CampusAsset::getAssetCode));
+    }
+
+    public List<MaintenanceRequest> assetHistory(Long assetId) {
+        AccessGuard.requireRole("ADMIN");
+        if (assets.selectById(assetId) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return requests.selectList(new LambdaQueryWrapper<MaintenanceRequest>()
+                .eq(MaintenanceRequest::getAssetId, assetId).orderByDesc(MaintenanceRequest::getCreateTime));
+    }
+
+    @Transactional
+    public CampusAsset saveAsset(CampusAsset asset) {
+        AccessGuard.requireRole("ADMIN");
+        requireText(asset.getAssetCode(), 64);
+        requireText(asset.getName(), 120);
+        requireText(asset.getCategory(), 64);
+        if (asset.getSpaceId() == null || spaces.selectById(asset.getSpaceId()) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        if (asset.getId() == null) {
+            asset.setId(ids.nextId());
+            asset.setStatus("ACTIVE");
+            if (asset.getPublicFacility() == null) asset.setPublicFacility(true);
+            try { assets.insert(asset); } catch (DuplicateKeyException duplicate) { throw new BizException(ErrorCode.PARAM_ERROR); }
+        } else {
+            CampusAsset current = assets.selectById(asset.getId());
+            if (current == null) throw new BizException(ErrorCode.NOT_FOUND);
+            current.setSpaceId(asset.getSpaceId());
+            current.setAssetCode(asset.getAssetCode());
+            current.setName(asset.getName());
+            current.setCategory(asset.getCategory());
+            current.setPublicFacility(asset.getPublicFacility());
+            current.setWarrantyUntil(asset.getWarrantyUntil());
+            try { assets.updateById(current); } catch (DuplicateKeyException duplicate) { throw new BizException(ErrorCode.PARAM_ERROR); }
+            asset = current;
+        }
+        return asset;
+    }
+
+    public List<MaintenanceSlaPolicy> policies() {
+        List<MaintenanceSlaPolicy> configured = policies.selectList(new LambdaQueryWrapper<MaintenanceSlaPolicy>()
+                .orderByAsc(MaintenanceSlaPolicy::getPriority));
+        for (String priority : List.of("URGENT", "HIGH", "NORMAL", "LOW")) {
+            if (configured.stream().noneMatch(policy -> priority.equals(policy.getPriority()))) {
+                configured.add(slaPolicy(priority));
+            }
+        }
+        return configured;
+    }
+
+    @Transactional
+    public MaintenanceSlaPolicy savePolicy(MaintenanceSlaPolicy policy) {
+        AccessGuard.requireRole("ADMIN");
+        if (!List.of("URGENT", "HIGH", "NORMAL", "LOW").contains(policy.getPriority())
+                || !positive(policy.getResponseMinutes()) || !positive(policy.getArrivalMinutes())
+                || !positive(policy.getResolutionMinutes())) throw new BizException(ErrorCode.PARAM_ERROR);
+        MaintenanceSlaPolicy existing = policies.selectOne(new LambdaQueryWrapper<MaintenanceSlaPolicy>()
+                .eq(MaintenanceSlaPolicy::getPriority, policy.getPriority()));
+        if (existing == null) {
+            policy.setId(ids.nextId());
+            policies.insert(policy);
+        } else {
+            existing.setResponseMinutes(policy.getResponseMinutes());
+            existing.setArrivalMinutes(policy.getArrivalMinutes());
+            existing.setResolutionMinutes(policy.getResolutionMinutes());
+            policies.updateById(existing);
+            policy = existing;
+        }
+        return policy;
+    }
+
+    @Transactional
+    public MaintenanceRequest create(String requestId, Long spaceId, Long assetId, String title,
+                                     String description, String priority) {
+        AccessGuard.requireRole("STUDENT");
+        requireText(requestId, 64);
+        if (!requestId.matches("[a-zA-Z0-9-]{16,64}")) throw new BizException(ErrorCode.PARAM_ERROR);
+        requireText(title, 120);
+        requireText(description, 1000);
+        if (!List.of("URGENT", "HIGH", "NORMAL", "LOW").contains(priority)) throw new BizException(ErrorCode.PARAM_ERROR);
+        MaintenanceRequest duplicate = requests.selectOne(new LambdaQueryWrapper<MaintenanceRequest>()
+                .eq(MaintenanceRequest::getUserId, AccessGuard.userId()).eq(MaintenanceRequest::getRequestId, requestId));
+        if (duplicate != null) {
+            if (!Objects.equals(duplicate.getSpaceId(), spaceId) || !Objects.equals(duplicate.getAssetId(), assetId)
+                    || !Objects.equals(duplicate.getTitle(), title) || !Objects.equals(duplicate.getDescription(), description)
+                    || !Objects.equals(duplicate.getPriority(), priority)) throw new BizException(ErrorCode.PARAM_ERROR);
+            return duplicate;
+        }
+        MaintenanceSpace space = spaces.selectById(spaceId);
+        if (space == null || !"ACTIVE".equals(space.getStatus())) throw new BizException(ErrorCode.NOT_FOUND);
+        CampusAsset asset = null;
+        if (assetId != null) {
+            asset = assets.selectById(assetId);
+            if (asset == null || !"ACTIVE".equals(asset.getStatus()) || !Objects.equals(asset.getSpaceId(), spaceId)) {
+                throw new BizException(ErrorCode.PARAM_ERROR);
+            }
+        }
+        MaintenanceSlaPolicy policy = slaPolicy(priority);
+        LocalDateTime now = LocalDateTime.now();
+        MaintenanceRequest request = new MaintenanceRequest();
+        request.setId(ids.nextId());
+        request.setRequestNo("MNT" + ids.nextId());
+        request.setRequestId(requestId);
+        request.setUserId(AccessGuard.userId());
+        request.setSpaceId(spaceId);
+        request.setAssetId(assetId);
+        request.setTitle(title);
+        request.setDescription(description);
+        request.setPriority(priority);
+        boolean schoolPays = asset != null && (Boolean.TRUE.equals(asset.getPublicFacility())
+                || (asset.getWarrantyUntil() != null && !asset.getWarrantyUntil().isBefore(LocalDate.now())));
+        request.setPayer(schoolPays ? "SCHOOL" : "STUDENT");
+        request.setFeeAmount(BigDecimal.ZERO);
+        request.setPaymentStatus(schoolPays ? "NOT_REQUIRED" : "NOT_QUOTED");
+        request.setStatus(schoolPays ? "OPEN" : "PENDING_QUOTE");
+        request.setResponseDueAt(now.plusMinutes(policy.getResponseMinutes()));
+        request.setArrivalDueAt(now.plusMinutes(policy.getArrivalMinutes()));
+        request.setResolutionDueAt(now.plusMinutes(policy.getResolutionMinutes()));
+        request.setSlaState("ON_TRACK");
+        request.setEscalationLevel(0);
+        try { requests.insert(request); } catch (DuplicateKeyException duplicateKey) {
+            MaintenanceRequest existing = requests.selectOne(new LambdaQueryWrapper<MaintenanceRequest>()
+                    .eq(MaintenanceRequest::getUserId, AccessGuard.userId()).eq(MaintenanceRequest::getRequestId, requestId));
+            if (existing != null && Objects.equals(existing.getSpaceId(), spaceId) && Objects.equals(existing.getAssetId(), assetId)
+                    && Objects.equals(existing.getTitle(), title) && Objects.equals(existing.getDescription(), description)
+                    && Objects.equals(existing.getPriority(), priority)) return existing;
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        log(request, "CREATE", null, request.getStatus(), "费用承担方=" + request.getPayer());
+        return request;
+    }
+
+    public List<MaintenanceRequest> list(String status, int page) {
+        if (page < 1 || page > 10000) throw new BizException(ErrorCode.PARAM_ERROR);
+        var query = new LambdaQueryWrapper<MaintenanceRequest>().eq(status != null && !status.isBlank(), MaintenanceRequest::getStatus, status);
+        switch (UserContext.get() == null ? "" : UserContext.get().getUserType()) {
+            case "ADMIN" -> AccessGuard.userId();
+            case "WORKER" -> query.eq(MaintenanceRequest::getWorkerId, AccessGuard.userId());
+            default -> query.eq(MaintenanceRequest::getUserId, AccessGuard.userId());
+        }
+        return requests.selectPage(new Page<>(page, 20), query.orderByDesc(MaintenanceRequest::getId)).getRecords();
+    }
+
+    public Map<String, Object> detail(Long id) {
+        MaintenanceRequest request = requireRequest(id);
+        requireParticipant(request);
+        return Map.of("request", request, "logs", logs.selectList(new LambdaQueryWrapper<MaintenanceLog>()
+                .eq(MaintenanceLog::getRequestId, id).orderByAsc(MaintenanceLog::getId)));
+    }
+
+    @Transactional
+    public void quote(Long id, BigDecimal amount) {
+        AccessGuard.requireRole("ADMIN");
+        if (amount == null || amount.signum() < 0 || amount.compareTo(new BigDecimal("999999.99")) > 0) throw new BizException(ErrorCode.PARAM_ERROR);
+        MaintenanceRequest request = lockRequest(id);
+        requireStatus(request, "PENDING_QUOTE");
+        request.setFeeAmount(amount);
+        request.setPaymentStatus(amount.signum() == 0 ? "NOT_REQUIRED" : "SIMULATED_PENDING");
+        request.setStatus(amount.signum() == 0 ? "OPEN" : "PENDING_PAYMENT");
+        requests.updateById(request);
+        log(request, "QUOTE", "PENDING_QUOTE", request.getStatus(), "报价=" + amount + "，当前为模拟收款");
+    }
+
+    @Transactional
+    public void simulatePayment(Long id) {
+        AccessGuard.requireRole("STUDENT");
+        MaintenanceRequest request = lockRequest(id);
+        requireOwner(request);
+        requireStatus(request, "PENDING_PAYMENT");
+        if (!"SIMULATED_PENDING".equals(request.getPaymentStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        // 资质齐备后在此接入 PaymentChannel，当前明确记录为模拟支付。
+        request.setPaymentStatus("SIMULATED_PAID");
+        request.setStatus("OPEN");
+        requests.updateById(request);
+        log(request, "SIMULATE_PAYMENT", "PENDING_PAYMENT", "OPEN", "模拟支付成功，未调用真实支付渠道");
+    }
+
+    @Transactional
+    public void assign(Long id, Long workerId) {
+        AccessGuard.requireRole("ADMIN");
+        if (workerId == null || users.workerEligible(workerId).getCode() != 200) throw new BizException(ErrorCode.FORBIDDEN);
+        MaintenanceRequest request = lockRequest(id);
+        requireStatus(request, "OPEN", "REWORK");
+        String old = request.getStatus();
+        request.setWorkerId(workerId);
+        request.setStatus("ASSIGNED");
+        requests.updateById(request);
+        log(request, "ASSIGN", old, "ASSIGNED", "派单给师傅 " + workerId);
+    }
+
+    @Transactional
+    public void accept(Long id) {
+        AccessGuard.requireRole("WORKER");
+        MaintenanceRequest request = lockRequest(id);
+        requireWorker(request);
+        requireStatus(request, "ASSIGNED");
+        request.setRespondedAt(LocalDateTime.now());
+        request.setStatus("ACCEPTED");
+        requests.updateById(request);
+        log(request, "ACCEPT", "ASSIGNED", "ACCEPTED", "师傅已响应");
+    }
+
+    @Transactional
+    public void checkin(Long id, String note, String photo) {
+        AccessGuard.requireRole("WORKER");
+        requireText(note, 500);
+        requireText(photo, 500);
+        MaintenanceRequest request = lockRequest(id);
+        requireWorker(request);
+        requireStatus(request, "ACCEPTED");
+        request.setCheckinNote(note);
+        request.setCheckinPhoto(photo);
+        request.setArrivedAt(LocalDateTime.now());
+        request.setStatus("IN_PROGRESS");
+        requests.updateById(request);
+        log(request, "CHECK_IN", "ACCEPTED", "IN_PROGRESS", "到场签到，照片=" + photo);
+    }
+
+    @Transactional
+    public void complete(Long id, String result, String beforePhotos, String afterPhotos, Integer laborMinutes) {
+        AccessGuard.requireRole("WORKER");
+        requireText(result, 1000);
+        requireText(beforePhotos, 2000);
+        requireText(afterPhotos, 2000);
+        if (laborMinutes == null || laborMinutes < 0 || laborMinutes > 100000) throw new BizException(ErrorCode.PARAM_ERROR);
+        MaintenanceRequest request = lockRequest(id);
+        requireWorker(request);
+        requireStatus(request, "IN_PROGRESS");
+        request.setResultText(result);
+        request.setBeforePhotos(beforePhotos);
+        request.setAfterPhotos(afterPhotos);
+        request.setLaborMinutes(laborMinutes);
+        request.setResolvedAt(LocalDateTime.now());
+        request.setStatus("WAIT_CONFIRM");
+        requests.updateById(request);
+        log(request, "COMPLETE", "IN_PROGRESS", "WAIT_CONFIRM", "完工提交，工时=" + laborMinutes + " 分钟");
+    }
+
+    @Transactional
+    public void confirm(Long id, boolean accepted, String remark) {
+        AccessGuard.requireRole("STUDENT");
+        MaintenanceRequest request = lockRequest(id);
+        requireOwner(request);
+        requireStatus(request, "WAIT_CONFIRM");
+        if (remark != null && remark.length() > 500) throw new BizException(ErrorCode.PARAM_ERROR);
+        String next = accepted ? "COMPLETED" : "REWORK";
+        request.setStatus(next);
+        requests.updateById(request);
+        log(request, accepted ? "CONFIRM" : "REWORK", "WAIT_CONFIRM", next, remark == null ? (accepted ? "学生验收通过" : "学生要求返修") : remark);
+    }
+
+    @Transactional
+    public int escalate() {
+        AccessGuard.requireRole("ADMIN");
+        return refreshSlaForCurrentTenant();
+    }
+
+    private int refreshSlaForCurrentTenant() {
+        List<MaintenanceRequest> pending = requests.selectList(new LambdaQueryWrapper<MaintenanceRequest>()
+                .notIn(MaintenanceRequest::getStatus, "COMPLETED", "CANCELED", "PENDING_QUOTE", "PENDING_PAYMENT"));
+        int changed = 0;
+        for (MaintenanceRequest request : pending) if (refreshSla(request)) changed++;
+        return changed;
+    }
+
+    private boolean refreshSla(MaintenanceRequest request) {
+        LocalDateTime now = LocalDateTime.now();
+        int level = 0;
+        if (request.getRespondedAt() == null && now.isAfter(request.getResponseDueAt())) level = 1;
+        if (request.getArrivedAt() == null && now.isAfter(request.getArrivalDueAt())) level = Math.max(level, 2);
+        if (request.getResolvedAt() == null && now.isAfter(request.getResolutionDueAt())) level = Math.max(level, 3);
+        int previous = request.getEscalationLevel() == null ? 0 : request.getEscalationLevel();
+        if (level <= previous) return false;
+        String old = request.getStatus();
+        request.setEscalationLevel(level);
+        request.setSlaState("BREACHED");
+        requests.updateById(request);
+        log(request, "SLA_ESCALATE", old, old, "SLA 超时升级到第 " + level + " 级");
+        return true;
+    }
+
+    private MaintenanceSlaPolicy slaPolicy(String priority) {
+        MaintenanceSlaPolicy policy = policies.selectOne(new LambdaQueryWrapper<MaintenanceSlaPolicy>()
+                .eq(MaintenanceSlaPolicy::getPriority, priority));
+        if (policy != null) return policy;
+        return switch (priority) {
+            case "URGENT" -> defaults(priority, 5, 15, 120);
+            case "HIGH" -> defaults(priority, 15, 30, 240);
+            case "LOW" -> defaults(priority, 240, 480, 4320);
+            default -> defaults(priority, 60, 180, 1440);
+        };
+    }
+
+    private MaintenanceSlaPolicy defaults(String priority, int response, int arrival, int resolution) {
+        MaintenanceSlaPolicy policy = new MaintenanceSlaPolicy();
+        policy.setPriority(priority);
+        policy.setResponseMinutes(response);
+        policy.setArrivalMinutes(arrival);
+        policy.setResolutionMinutes(resolution);
+        return policy;
+    }
+
+    private MaintenanceRequest lockRequest(Long id) {
+        MaintenanceRequest request = requests.selectOne(new LambdaQueryWrapper<MaintenanceRequest>()
+                .eq(MaintenanceRequest::getId, id).last("FOR UPDATE"));
+        if (request == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return request;
+    }
+
+    private MaintenanceRequest requireRequest(Long id) {
+        MaintenanceRequest request = requests.selectById(id);
+        if (request == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return request;
+    }
+
+    private void requireParticipant(MaintenanceRequest request) {
+        String role = UserContext.get() == null ? "" : UserContext.get().getUserType();
+        if (!"ADMIN".equals(role) && !Objects.equals(request.getUserId(), AccessGuard.userId())
+                && !Objects.equals(request.getWorkerId(), AccessGuard.userId())) throw new BizException(ErrorCode.FORBIDDEN);
+    }
+    private void requireOwner(MaintenanceRequest request) {
+        if (!Objects.equals(request.getUserId(), AccessGuard.userId())) throw new BizException(ErrorCode.FORBIDDEN);
+    }
+    private void requireWorker(MaintenanceRequest request) {
+        if (!Objects.equals(request.getWorkerId(), AccessGuard.userId())) throw new BizException(ErrorCode.FORBIDDEN);
+    }
+    private void requireStatus(MaintenanceRequest request, String... allowed) {
+        if (!List.of(allowed).contains(request.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+    }
+    private void requireText(String value, int maxLength) {
+        if (value == null || value.isBlank() || value.length() > maxLength) throw new BizException(ErrorCode.PARAM_ERROR);
+    }
+    private boolean positive(Integer value) { return value != null && value > 0; }
+
+    private void log(MaintenanceRequest request, String action, String from, String to, String detail) {
+        MaintenanceLog entry = new MaintenanceLog();
+        entry.setId(ids.nextId());
+        entry.setRequestId(request.getId());
+        entry.setActorId(AccessGuard.userId());
+        entry.setAction(action);
+        entry.setFromStatus(from);
+        entry.setToStatus(to);
+        entry.setDetail(detail);
+        logs.insert(entry);
+    }
+}

@@ -39,6 +39,12 @@ const router = createRouter({
           meta: { title: '订单管理', icon: 'Document' },
         },
         {
+          path: 'maintenance',
+          name: 'Maintenance',
+          component: () => import('@/views/maintenance/index.vue'),
+          meta: { title: '校园维修', icon: 'Tools' },
+        },
+        {
           path: 'coupon',
           name: 'Coupon',
           component: () => import('@/views/coupon/index.vue'),

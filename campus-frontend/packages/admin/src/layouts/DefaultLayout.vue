@@ -10,6 +10,7 @@ const menuItems = [
   { path: '/dashboard', title: '数据大盘', icon: 'DataAnalysis' },
   { path: '/product', title: '商品管理', icon: 'Goods' },
   { path: '/order', title: '订单管理', icon: 'Document' },
+  { path: '/maintenance', title: '校园维修', icon: 'Tools' },
   { path: '/coupon', title: '优惠券管理', icon: 'Ticket' },
   { path: '/user', title: '用户管理', icon: 'User' },
   { path: '/tenant', title: '租户管理', icon: 'OfficeBuilding' },

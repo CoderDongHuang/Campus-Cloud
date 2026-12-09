@@ -34,7 +34,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -69,6 +69,7 @@ class OrderFlowIntegrationTest {
     }
     @Autowired OrderService service;
     @Autowired AftercareService aftercare;
+    @Autowired MaintenanceService maintenance;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.sharecampus.order.feign.TenantPolicyClient policy;
     @Autowired com.sharecampus.order.feign.ProductOrderClient product;
@@ -91,6 +92,8 @@ class OrderFlowIntegrationTest {
         new ResourceDatabasePopulator(new ClassPathResource("flow-schema.sql")).execute(jdbc.getDataSource());
         identity(7L, 3L, "STUDENT");
         reset(policy,product,resources,coupons,users,refunds,ids,redis,sender);
+        java.util.concurrent.atomic.AtomicLong generatedId = new java.util.concurrent.atomic.AtomicLong(1000);
+        when(ids.nextId()).thenAnswer(invocation -> generatedId.incrementAndGet());
         when(users.workerEligible(anyLong())).thenReturn(Result.success());
     }
     @AfterEach void cleanup() { UserContext.clear(); }
@@ -196,6 +199,108 @@ class OrderFlowIntegrationTest {
             assertEquals(1, aftercare.list("ORD-1", 1).size());
         } finally { executor.shutdownNow(); }
     }
+
+    private void seedMaintenanceAssets() {
+        jdbc.update("INSERT INTO maintenance_space(id,tenant_id,space_type,space_code,name,status) VALUES (101,3,'BUILDING','BLD-A','宿舍 A','ACTIVE')");
+        jdbc.update("INSERT INTO campus_asset(id,tenant_id,space_id,asset_code,name,category,public_facility,status) VALUES (201,3,101,'PUB-1','公共热水器','热水设备',1,'ACTIVE')");
+        jdbc.update("INSERT INTO campus_asset(id,tenant_id,space_id,asset_code,name,category,public_facility,status) VALUES (202,3,101,'ROOM-1','个人空调','空调',0,'ACTIVE')");
+    }
+
+    private com.sharecampus.order.entity.MaintenanceRequest createMaintenance(String requestId, Long assetId) {
+        return maintenance.create(requestId, 101L, assetId, "设备故障", "设备无法正常运行", "NORMAL");
+    }
+
+    @Test void publicFacilityRepairIsSchoolFundedAndPrivateRepairUsesSimulatedPayment() {
+        seedMaintenanceAssets();
+        var publicRepair = createMaintenance("public-request-0001", 201L);
+        assertEquals("SCHOOL", publicRepair.getPayer());
+        assertEquals("NOT_REQUIRED", publicRepair.getPaymentStatus());
+        assertEquals("OPEN", publicRepair.getStatus());
+
+        var privateRepair = createMaintenance("private-request-0001", 202L);
+        assertEquals("STUDENT", privateRepair.getPayer());
+        assertEquals("PENDING_QUOTE", privateRepair.getStatus());
+        identity(10L, 3L, "ADMIN");
+        maintenance.quote(privateRepair.getId(), new BigDecimal("35.00"));
+        assertEquals("PENDING_PAYMENT", maintenance.detail(privateRepair.getId()).get("request") instanceof com.sharecampus.order.entity.MaintenanceRequest r ? r.getStatus() : "");
+        identity(7L, 3L, "STUDENT");
+        maintenance.simulatePayment(privateRepair.getId());
+        var paid = (com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(privateRepair.getId()).get("request");
+        assertEquals("SIMULATED_PAID", paid.getPaymentStatus());
+        assertEquals("OPEN", paid.getStatus());
+    }
+
+    @Test void maintenanceLifecycleRequiresAssignmentCheckinEvidenceAndStudentAcceptance() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("lifecycle-request-001", 201L);
+        identity(10L, 3L, "ADMIN");
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(repair.getId());
+        assertThrows(BizException.class, () -> maintenance.complete(repair.getId(), "done", "before.jpg", "after.jpg", 30));
+        maintenance.checkin(repair.getId(), "到达现场", "checkin.jpg");
+        maintenance.complete(repair.getId(), "更换完成", "before.jpg", "after.jpg", 30);
+        identity(7L, 3L, "STUDENT");
+        maintenance.confirm(repair.getId(), false, "仍有异常");
+        assertEquals("REWORK", ((com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(repair.getId()).get("request")).getStatus());
+        identity(10L, 3L, "ADMIN");
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(repair.getId());
+        maintenance.checkin(repair.getId(), "二次到场", "checkin-2.jpg");
+        maintenance.complete(repair.getId(), "复检完成", "before-2.jpg", "after-2.jpg", 15);
+        identity(7L, 3L, "STUDENT");
+        maintenance.confirm(repair.getId(), true, "验收通过");
+        var detail = maintenance.detail(repair.getId());
+        assertEquals("COMPLETED", ((com.sharecampus.order.entity.MaintenanceRequest) detail.get("request")).getStatus());
+        assertEquals(11, ((List<?>) detail.get("logs")).size());
+    }
+
+    @Test void maintenanceEnforcesTenantOwnerAndRoleAndRequestIdempotency() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("idempotent-request-01", 201L);
+        assertEquals(repair.getId(), createMaintenance("idempotent-request-01", 201L).getId());
+        assertThrows(BizException.class, () -> maintenance.create("idempotent-request-01", 101L, 201L,
+                "修改后的标题", "设备无法正常运行", "NORMAL"));
+        identity(8L, 3L, "STUDENT");
+        assertTrue(maintenance.list(null, 1).isEmpty());
+        assertThrows(BizException.class, () -> maintenance.detail(repair.getId()));
+        identity(7L, 4L, "STUDENT");
+        assertTrue(maintenance.list(null, 1).isEmpty());
+        identity(10L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> maintenance.confirm(repair.getId(), true, "越权验收"));
+    }
+
+    @Test void maintenanceSlaPolicyCanBeConfiguredAndEscalatedIdempotently() {
+        seedMaintenanceAssets();
+        identity(10L, 3L, "ADMIN");
+        assertEquals(4, maintenance.policies().size());
+        var policy = new com.sharecampus.order.entity.MaintenanceSlaPolicy();
+        policy.setPriority("NORMAL"); policy.setResponseMinutes(1); policy.setArrivalMinutes(2); policy.setResolutionMinutes(3);
+        maintenance.savePolicy(policy);
+        identity(7L, 3L, "STUDENT");
+        var repair = createMaintenance("sla-request-0000001", 201L);
+        jdbc.update("UPDATE maintenance_request SET response_due_at=?,arrival_due_at=?,resolution_due_at=? WHERE id=?",
+                LocalDateTime.now().minusMinutes(4), LocalDateTime.now().minusMinutes(3), LocalDateTime.now().minusMinutes(2), repair.getId());
+        identity(10L, 3L, "ADMIN");
+        assertEquals(1, maintenance.escalate());
+        assertEquals(0, maintenance.escalate());
+        var updated = (com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(repair.getId()).get("request");
+        assertEquals("BREACHED", updated.getSlaState());
+        assertEquals(3, updated.getEscalationLevel());
+    }
+
+    @Test void assetMaintenanceHistoryIsSchoolAdminOnlyAndTenantScoped() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("asset-history-request-01", 201L);
+        identity(10L, 3L, "ADMIN");
+        assertEquals(List.of(repair.getId()), maintenance.assetHistory(201L).stream().map(com.sharecampus.order.entity.MaintenanceRequest::getId).toList());
+        identity(10L, 4L, "ADMIN");
+        assertThrows(BizException.class, () -> maintenance.assetHistory(201L));
+        identity(7L, 3L, "STUDENT");
+        assertThrows(BizException.class, () -> maintenance.assetHistory(201L));
+    }
+
     @Test void anotherStudentCannotConfirmAndPaidOrderCannotCancel() {
         seed("WAIT_CONFIRM");
         assertThrows(BizException.class, () -> service.confirm("ORD-1",8L));
