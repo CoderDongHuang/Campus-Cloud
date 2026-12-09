@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import axios from 'axios'
+import axios from '@shared/utils/request'
 
 const router = useRouter()
 const mode = ref<'signin' | 'signup'>('signin')
@@ -13,6 +13,12 @@ const errorMsg = ref('')
 const captchaCode = ref('')
 const captchaInput = ref('')
 const regPhone = ref('')
+const regSmsCode = ref('')
+const smsReceipt = ref('')
+async function sendRegistrationCode() {
+  try { const response = await axios.post('/auth/sms/send', { phone: regPhone.value }); smsReceipt.value = response.data.data?.demoCode ? `模拟验证码 ${response.data.data.demoCode}` : '验证码已发送' }
+  catch (error: any) { errorMsg.value = error.message || '验证码发送失败' }
+}
 const regPassword = ref('')
 const regConfirmPwd = ref('')
 const regCaptchaInput = ref('')
@@ -53,10 +59,14 @@ async function login() {
     const res = await axios.post('/api/v1/auth/login', { phone: account.value, password: password.value })
     const d = res.data.data
     localStorage.setItem('accessToken', d.accessToken); localStorage.setItem('refreshToken', d.refreshToken); localStorage.setItem('userType', d.userType || 'STUDENT')
+    localStorage.setItem('userId', d.userId)
+    localStorage.setItem('nickname', d.nickname || '')
     const ut = d.userType || 'STUDENT'
     if (ut === 'STUDENT' || ut === 'WORKER') {
-      const target = ut === 'STUDENT' ? 'http://localhost:3001/student' : 'http://localhost:3001/worker'
-      window.location.href = target + '?token=' + encodeURIComponent(d.accessToken)
+      const target = new URL(ut === 'STUDENT' ? '/student' : '/worker', window.location.href)
+      target.port = '3001'
+      target.hash = 'session=' + encodeURIComponent(JSON.stringify(d))
+      window.location.assign(target.toString())
     } else { loading.value = false; setTimeout(() => router.push('/dashboard'), 300) }
   } catch (e: any) {
     const code = e?.response?.data?.code
@@ -97,7 +107,7 @@ async function register() {
   if (regCaptchaInput.value.toUpperCase() !== captchaCode.value) { errorMsg.value = '验证码错误'; generateCaptcha(); regCaptchaInput.value = ''; return }
   loading.value = true
   try {
-    const res = await axios.post('/api/v1/auth/register', { phone: regPhone.value, password: regPassword.value, code: '', userType: activeRole.value === 'student' ? 'STUDENT' : activeRole.value === 'worker' ? 'WORKER' : 'ADMIN' })
+    const res = await axios.post('/api/v1/auth/register', { phone: regPhone.value, password: regPassword.value, code: regSmsCode.value, userType: activeRole.value === 'student' ? 'STUDENT' : activeRole.value === 'worker' ? 'WORKER' : 'ADMIN' })
     if (res.data.code === 200) { mode.value = 'signin'; account.value = regPhone.value; errorMsg.value = ''; generateCaptcha() }
     else { errorMsg.value = res.data.message || '注册失败' }
   } catch (e: any) { errorMsg.value = e?.response?.data?.message || '注册失败，手机号可能已注册' }
@@ -162,6 +172,7 @@ onMounted(() => generateCaptcha())
         </div>
         <template v-if="activeRole !== 'admin'">
           <input v-model="regPhone" class="inp" :placeholder="activeRole==='student'?'手机号或学号':activeRole==='worker'?'手机号或工号':'手机号'" />
+        <div class="captcha-line"><input v-model="regSmsCode" class="inp" placeholder="短信验证码" maxlength="6" /><button type="button" @click="sendRegistrationCode">获取模拟验证码</button></div><p v-if="smsReceipt">{{ smsReceipt }}</p>
           <div class="captcha-line">
             <input v-model="regCaptchaInput" class="inp captcha-inp" placeholder="验证码" maxlength="4" />
             <canvas id="cpc" width="90" height="38" class="captcha-img" @click="generateCaptcha" title="点我换一个" />

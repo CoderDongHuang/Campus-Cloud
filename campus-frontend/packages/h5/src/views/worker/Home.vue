@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'; import axios from 'axios'
+import { ref, onMounted } from 'vue'; import axios from '@shared/utils/request'
 const wallet = ref<any>({ pendingAmount: 0, availableAmount: 0, totalEarned: 0 })
 const orders = ref<any[]>([])
 onMounted(async () => {
-  try { const [w, o] = await Promise.all([axios.get('/api/v1/settlement/wallet'), axios.get('/api/v1/order/orders', { params: { page: 1, size: 20 } })]); wallet.value = w.data.data || {}; orders.value = (o.data.data || []).filter((x:any) => x.status === 'PENDING_ACCEPT' || x.status === 'IN_PROGRESS') } catch {}
+  try { const [w, o] = await Promise.all([axios.get('/api/v1/settlement/wallet'), axios.get('/order/worker/orders', { params: { page: 1, size: 20 } })]); wallet.value = w.data.data || {}; orders.value = (o.data.data || []).filter((x:any) => x.status === 'PENDING_ACCEPT' || x.status === 'IN_PROGRESS') } catch {}
 })
 async function accept(orderNo: string) { await axios.put(`/api/v1/order/worker/orders/${orderNo}/accept`); location.reload() }
 async function complete(orderNo: string) { await axios.put(`/api/v1/order/worker/orders/${orderNo}/complete`); location.reload() }
@@ -11,10 +11,10 @@ async function complete(orderNo: string) { await axios.put(`/api/v1/order/worker
 <template>
   <div class="page">
     <div class="wallet-card">
-      <div class="w-today">今日收入</div><div class="w-amount">¥{{wallet.totalEarned || 0}}</div>
+      <div class="w-today">累计收入</div><div class="w-amount">¥{{wallet.totalEarned || 0}}</div>
       <div class="w-row"><span>待结算 ¥{{wallet.pendingAmount || 0}}</span><span>可提现 ¥{{wallet.availableAmount || 0}}</span></div>
     </div>
-    <van-tabs><van-tab title="待接单">
+    <van-cell title="进入待接工单池与任务列表" is-link to="/worker/orders" /><van-tabs><van-tab title="待接单">
       <div v-for="o in orders.filter((x:any)=>x.status==='PENDING_ACCEPT')" :key="o.orderNo" class="order-card">
         <div class="o-name">{{o.orderNo}}</div><div class="o-price">¥{{o.actualAmount}}</div>
         <van-button size="small" round type="primary" @click="accept(o.orderNo)">接单</van-button>

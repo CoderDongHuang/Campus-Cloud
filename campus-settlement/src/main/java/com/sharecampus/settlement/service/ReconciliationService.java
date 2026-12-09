@@ -1,72 +1,65 @@
 package com.sharecampus.settlement.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.sharecampus.settlement.entity.SettlementOrder;
+import com.sharecampus.common.mq.MqMessage;
+import com.sharecampus.common.security.AccessGuard;
+import com.sharecampus.settlement.feign.PaymentReconciliationClient;
 import com.sharecampus.settlement.mapper.SettlementOrderMapper;
-import com.xxl.job.core.handler.annotation.XxlJob;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.stereotype.Component;
-
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
-/**
- * 定时对账服务
- * <p>
- * 最终一致性保障：每天凌晨 4 点扫描已支付但未分账的订单，以及分账单状态异常的记录。
- * 发现差量后打印告警日志，并尝试自动修复。
- */
+/** 保存支付渠道、支付单与分账单差异，重复检查更新同一条处理记录。 */
 @Slf4j
-@Component
+@Service
 @RequiredArgsConstructor
 public class ReconciliationService {
+    private final SettlementOrderMapper settlements;
+    private final PaymentReconciliationClient payment;
+    private final JdbcTemplate jdbc;
 
-    private final SettlementOrderMapper settlementOrderMapper;
-    private final StringRedisTemplate redisTemplate;
-
-    /** 每日对账：检查 24h 内已支付但未生成分账单的订单 */
-    @XxlJob("reconciliationCheck")
+    @Scheduled(cron = "0 0 4 * * *", zone = "Asia/Shanghai")
+    @com.xxl.job.core.handler.annotation.XxlJob("reconciliationCheck")
     public void reconciliationCheck() {
-        log.info("===== 每日对账开始 =====");
-        LocalDateTime yesterday = LocalDateTime.now().minusDays(1);
-
-        // 1. 检查 WAIT_SETTLE 超过 24h 的异常单
-        List<SettlementOrder> staleList = settlementOrderMapper.selectList(
-                new LambdaQueryWrapper<SettlementOrder>()
-                        .eq(SettlementOrder::getStatus, "WAIT_SETTLE")
-                        .lt(SettlementOrder::getCreateTime, yesterday));
-        if (!staleList.isEmpty()) {
-            log.warn("发现超过24h未结算的分账单: {} 笔", staleList.size());
-            for (SettlementOrder s : staleList) {
-                log.warn("待处理: orderNo={}, amount={}, createTime={}",
-                        s.getOrderNo(), s.getTotalAmount(), s.getCreateTime());
-            }
+        for (Long tenant : settlements.reconciliationTenants()) {
+            MqMessage context = MqMessage.of("reconciliation", "");
+            context.setTenantId(tenant);
+            try { context.withTenant(this::checkCurrentTenant); }
+            catch (RuntimeException failure) { log.error("租户对账失败 tenant={}", tenant, failure); }
         }
-
-        log.info("===== 每日对账完成: 异常分账单 {} 笔 =====", staleList.size());
     }
 
-    /** 券库存对账：Redis vs MySQL 差异扫描 */
-    @XxlJob("couponReconciliationCheck")
-    public void couponReconciliationCheck() {
-        log.info("===== 券库存对账开始 =====");
-        int scannedCount = 0;
-        // 扫描 Redis 中所有 coupon:stock:* 键，与 MySQL coupon 模板库存比对
-        Set<String> redisKeys = redisTemplate.keys("coupon:stock:*");
-        if (redisKeys != null) {
-            for (String key : redisKeys) {
-                scannedCount++;
-                String templateId = key.replace("coupon:stock:", "");
-                String redisStock = redisTemplate.opsForValue().get(key);
-                // MySQL 库存由 coupon-admin 维护，此处记录差异供人工排查
-                if (redisStock == null || "0".equals(redisStock)) {
-                    log.info("Redis券库存已耗尽: templateId={}", templateId);
+    public void checkCurrentTenant() {
+        for (var settlement : settlements.selectList(null)) {
+            String detail = "";
+            try {
+                var response = payment.evidence(settlement.getOrderNo());
+                if (response.getCode() != 200 || response.getData() == null) throw new IllegalStateException("支付查询失败");
+                var proof = response.getData();
+                if (!"PAY_SUCCESS".equals(proof.get("status")) || !"SUCCESS".equals(proof.get("channelStatus"))) {
+                    detail = "支付单或渠道状态异常";
+                } else if (settlement.getTotalAmount().compareTo(new BigDecimal(proof.get("amount").toString())) != 0) {
+                    detail = "支付与分账金额不一致";
+                } else if (settlement.getPlatformCommission().add(settlement.getWorkerAmount()).compareTo(settlement.getTotalAmount()) != 0) {
+                    detail = "佣金与师傅收入合计不等于订单金额";
+                } else if ("WAIT_SETTLE".equals(settlement.getStatus()) && settlement.getCreateTime().isBefore(LocalDateTime.now().minusDays(1))) {
+                    detail = "分账超过24小时待结算";
                 }
+            } catch (RuntimeException failure) {
+                detail = "支付证据查询失败，等待重查";
             }
+            jdbc.update("INSERT INTO reconciliation_issue (tenant_id, order_no, status, detail) VALUES (?, ?, ?, ?) "
+                            + "ON DUPLICATE KEY UPDATE status = VALUES(status), detail = VALUES(detail), checked_at = CURRENT_TIMESTAMP",
+                    AccessGuard.tenantId(), settlement.getOrderNo(), detail.isEmpty() ? "RESOLVED" : "OPEN", detail);
         }
-        log.info("===== 券库存对账完成: 扫描{}个券模板 =====", scannedCount);
+    }
+
+    public List<Map<String, Object>> issues() {
+        return jdbc.queryForList("SELECT order_no, status, detail, checked_at FROM reconciliation_issue WHERE tenant_id = ? ORDER BY checked_at DESC LIMIT 200", AccessGuard.tenantId());
     }
 }

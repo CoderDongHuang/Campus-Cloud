@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import axios from 'axios'
-import { showSuccessToast } from 'vant'
+import axios from '@shared/utils/request'
+import { showSuccessToast, showFailToast } from 'vant'
 const templates = ref<any[]>([])
 const myCoupons = ref<any[]>([])
-onMounted(async () => {
-  try { const [t,m] = await Promise.all([axios.get('/api/v1/coupon/admin/templates'), axios.get('/api/v1/coupon/my')]); templates.value = t.data.data || []; myCoupons.value = m.data.data || [] } catch {}
-})
-async function grab(id: number) {
-  try { await axios.post(`/api/v1/coupon/grab/${id}`); showSuccessToast('抢券成功!') } catch { showSuccessToast('已抢过或抢光了') }
+async function load() {
+  try { const [t,m] = await Promise.all([axios.get('/api/v1/coupon/templates'), axios.get('/api/v1/coupon/my')]); templates.value = t.data.data || []; myCoupons.value = m.data.data || [] } catch { showFailToast('优惠券加载失败') }
+}
+onMounted(load)
+async function grab(id: string) {
+  try { await axios.post(`/api/v1/coupon/grab/${id}`); showSuccessToast('领取成功'); await load() } catch { showFailToast('已领取或库存不足') }
 }
 </script>
 <template>

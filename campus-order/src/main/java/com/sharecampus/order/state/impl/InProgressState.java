@@ -7,8 +7,7 @@ import java.time.LocalDateTime;
 public class InProgressState implements OrderState {
     public OrderStatus getStatus() { return OrderStatus.IN_PROGRESS; }
     public void complete(Order order) {
-        order.setStatus(OrderStatus.COMPLETED.name());
-        order.setCompleteTime(LocalDateTime.now());
+        order.setStatus(OrderStatus.WAIT_CONFIRM.name());
     }
     public void applyRefund(Order order) {
         order.setStatus(OrderStatus.REFUNDING.name());

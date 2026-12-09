@@ -1,16 +1,43 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'; import axios from 'axios'
+import { ref, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+import { showFailToast, showSuccessToast } from 'vant'
+import http from '@shared/utils/request'
+const router = useRouter()
+const pool = ref(true)
 const orders = ref<any[]>([])
-onMounted(async () => { try { const res = await axios.get('/api/v1/order/orders', { params: { page: 1, size: 50 } }); orders.value = res.data.data || [] } catch {} })
+const page = ref(1)
+const loading = ref(false)
+const finished = ref(false)
+const busy = ref('')
+async function load(reset = false) {
+  if (loading.value) return
+  loading.value = true
+  if (reset) { page.value = 1; orders.value = []; finished.value = false }
+  try {
+    const response = await http.get('/order/worker/orders', { params: { pool: pool.value, page: page.value, size: 20 } })
+    const rows = response.data.data || []
+    orders.value.push(...rows); page.value++; finished.value = rows.length < 20
+  } catch (error: any) { showFailToast(error.message || '工单加载失败') }
+  finally { loading.value = false }
+}
+async function accept(orderNo: string) {
+  if (busy.value) return
+  busy.value = orderNo
+  try { await http.put(`/order/worker/orders/${orderNo}/accept`); showSuccessToast('接单成功'); await load(true) }
+  catch (error: any) { showFailToast(error.message || '接单失败') }
+  finally { busy.value = '' }
+}
+onMounted(() => load(true))
 </script>
 <template>
-  <div class="page"><van-nav-bar title="全部工单"/>
-    <van-tabs><van-tab v-for="s in ['PENDING_ACCEPT','IN_PROGRESS','COMPLETED']" :key="s" :title="s==='PENDING_ACCEPT'?'待接':s==='IN_PROGRESS'?'进行中':'已完成'">
-      <div v-for="o in orders.filter((x:any)=>x.status===s)" :key="o.orderNo" class="card">
-        <div class="c-no">{{o.orderNo}}</div><div class="c-price">¥{{o.actualAmount}}</div><div class="c-time">{{o.createTime}}</div>
-      </div>
-      <van-empty v-if="!orders.filter((x:any)=>x.status===s).length" description="暂无"/>
-    </van-tab></van-tabs>
+  <div>
+    <van-nav-bar title="工单" left-arrow @click-left="router.push('/worker')" />
+    <van-tabs @change="(name: string | number) => { pool = name === 0; load(true) }"><van-tab title="待接工单池" /><van-tab title="我的任务" /></van-tabs>
+    <van-cell v-for="order in orders" :key="order.orderNo" :title="order.orderNo" :label="`预约 ${order.appointmentTime} · ${order.status}`" :value="`¥${order.actualAmount}`">
+      <template #right-icon><van-button v-if="pool" size="small" type="primary" :loading="busy === order.orderNo" @click="accept(order.orderNo)">接单</van-button><van-button v-else size="small" @click="router.push(`/worker/orders/${order.orderNo}`)">详情</van-button></template>
+    </van-cell>
+    <van-empty v-if="!loading && !orders.length" description="暂无工单" />
+    <van-button v-if="!finished" block :loading="loading" @click="load()">加载更多</van-button>
   </div>
 </template>
-<style scoped>.page{padding-bottom:50px}.card{margin:8px 16px;padding:16px;background:#fff;border-radius:12px}.c-no{font-weight:600}.c-price{color:#FF6B6B;font-weight:700}.c-time{font-size:12px;color:#ccc;margin-top:4px}</style>

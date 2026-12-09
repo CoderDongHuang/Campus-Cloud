@@ -15,6 +15,12 @@ public class MqDeclareConfig {
     @Bean public Binding orderCreateBinding() { return BindingBuilder.bind(orderCreateQueue()).to(orderExchange()).with(MqConstants.ORDER_CREATE_KEY); }
     @Bean public Binding orderCancelBinding() { return BindingBuilder.bind(orderCancelQueue()).to(orderExchange()).with(MqConstants.ORDER_CANCEL_KEY); }
 
+    @Bean public FanoutExchange orderResourceExchange() { return new FanoutExchange("order.resources.exchange"); }
+    @Bean public Queue productResourceQueue() { return new Queue("order.product.resources.queue", true); }
+    @Bean public Queue couponResourceQueue() { return new Queue("order.coupon.resources.queue", true); }
+    @Bean public Binding productResourceBinding() { return BindingBuilder.bind(productResourceQueue()).to(orderResourceExchange()); }
+    @Bean public Binding couponResourceBinding() { return BindingBuilder.bind(couponResourceQueue()).to(orderResourceExchange()); }
+
     // ===== 延迟取消 =====
     @Bean public TopicExchange orderDelayExchange() { return new TopicExchange(MqConstants.ORDER_DELAY_EXCHANGE); }
     @Bean public Queue orderDelayQueue() { return QueueBuilder.durable(MqConstants.ORDER_DELAY_QUEUE)

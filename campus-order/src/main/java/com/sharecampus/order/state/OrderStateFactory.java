@@ -10,6 +10,7 @@ public class OrderStateFactory {
             "PENDING_PAY", new PendingPayState(),
             "PENDING_ACCEPT", new PendingAcceptState(),
             "IN_PROGRESS", new InProgressState(),
+            "WAIT_CONFIRM", new WaitConfirmState(),
             "COMPLETED", new CompletedState(),
             "CANCELED", new CanceledState(),
             "REFUNDING", new RefundingState(),

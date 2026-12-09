@@ -1,0 +1,57 @@
+package com.sharecampus.common.security;
+
+import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class GatewayAuthorizationTest {
+    @AfterEach void clear() { UserContext.clear(); }
+
+    private int request(String path, String role, boolean trusted) throws Exception {
+        UserContext context = new UserContext();
+        context.setUserId(7L);
+        context.setTenantId(3L);
+        context.setUserType(role);
+        UserContext.set(context);
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", path);
+        if (trusted) request.addHeader("X-Gateway-Key", GatewayAuthFilter.GATEWAY_KEY_VALUE);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        new GatewayAuthFilter().doFilter(request, response, mock(FilterChain.class));
+        return response.getStatus();
+    }
+
+    @Test void untrustedDirectServiceRequestRejected() throws Exception {
+        assertEquals(401, request("/api/v1/order/my", "ADMIN", false));
+    }
+
+    @Test void privilegedRoutesRequireMatchingRoles() throws Exception {
+        assertEquals(403, request("/api/v1/order/admin/list", "STUDENT", true));
+        assertEquals(403, request("/api/v1/settlement/wallet", "STUDENT", true));
+        assertEquals(403, request("/api/v1/order/worker/pool", "STUDENT", true));
+        assertEquals(200, request("/api/v1/order/admin/list", "ADMIN", true));
+        assertEquals(200, request("/api/v1/order/worker/pool", "WORKER", true));
+    }
+
+    @Test void tenantOnlyInternalCallsAreSupportedAndContextIsCleared() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/order/internal/state/ORD");
+        request.addHeader("X-Gateway-Key", GatewayAuthFilter.GATEWAY_KEY_VALUE);
+        request.addHeader("X-Tenant-Id", "3");
+        new UserContextFilter().doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+            assertEquals(3L, AccessGuard.tenantId());
+            new GatewayAuthFilter().doFilter(req, res, (innerReq, innerRes) -> assertNull(UserContext.currentUserId()));
+        });
+        assertNull(UserContext.get());
+    }
+
+    @Test void publicRequestCannotForgeTenantContext() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/register");
+        request.addHeader("X-User-Id", "1");
+        request.addHeader("X-Tenant-Id", "99");
+        new UserContextFilter().doFilter(request, new MockHttpServletResponse(), (req, res) -> assertNull(UserContext.get()));
+        assertNull(UserContext.get());
+    }
+}

@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 @Data
 @TableName("worker_rating")
 public class WorkerRating {
+    private Long tenantId;
     @TableId
     private Long workerId;
     private Integer totalScore;

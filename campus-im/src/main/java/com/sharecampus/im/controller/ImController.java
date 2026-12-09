@@ -15,6 +15,21 @@ public class ImController {
 
     private final ImService imService;
 
+    @PostMapping("/messages/{sessionId}")
+    public Result<ImMessage> send(@PathVariable String sessionId, @RequestBody ImMessage message) {
+        message.setSessionId(sessionId);
+        return Result.success(imService.saveMessage(message));
+    }
+
+    @PutMapping("/messages/{sessionId}/read")
+    public Result<Void> read(@PathVariable String sessionId) {
+        imService.acknowledge(sessionId);
+        return Result.success();
+    }
+
+    @GetMapping("/unread")
+    public Result<Long> unread() { return Result.success(imService.unread()); }
+
     @GetMapping("/messages/{sessionId}")
     public Result<List<ImMessage>> messages(@PathVariable String sessionId,
                                             @RequestParam(defaultValue = "1") int page,

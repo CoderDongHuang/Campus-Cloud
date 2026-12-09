@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class AuthService {
 
+    private final SmsCodeChannel smsCodeChannel;
     private final SysUserMapper userMapper;
     private final JwtTokenProvider jwtTokenProvider;
     private final StringRedisTemplate redisTemplate;
@@ -41,8 +42,7 @@ public class AuthService {
     /** 密码登录 */
     public Map<String, String> loginByPassword(String phone, String password) {
         // 1. 查用户
-        SysUser user = userMapper.selectOne(
-                new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, phone));
+        SysUser user = userMapper.findForLogin(phone);
         if (user == null) {
             throw new BizException(ErrorCode.USER_NOT_FOUND);
         }
@@ -68,8 +68,7 @@ public class AuthService {
         redisTemplate.delete("sms:code:" + phone); // 用后即删
 
         // 2. 查用户，不存在则自动注册
-        SysUser user = userMapper.selectOne(
-                new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, phone));
+        SysUser user = userMapper.findForLogin(phone);
         if (user == null) {
             user = new SysUser();
             user.setPhone(phone);
@@ -79,17 +78,22 @@ public class AuthService {
             userMapper.insert(user);
         }
         // 3. 生成 Token
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BizException(ErrorCode.USER_STATUS_DISABLED);
+        }
         return buildTokens(user);
     }
 
     // ==================== 注册 ====================
 
     public void register(String phone, String password, String code, String userType) {
-        // 验证码校验已由前端图形验证码完成，后端不再校验SMS
+        if (phone == null || !phone.matches("1[3-9]\\d{9}") || password == null || password.length() < 8 || password.length() > 72) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        String expected = redisTemplate.opsForValue().get("sms:code:" + phone);
+        if (expected == null || !expected.equals(code)) throw new BizException(ErrorCode.SMS_CODE_ERROR);
         // 检查手机号是否已注册
-        Long count = userMapper.selectCount(
-                new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, phone));
-        if (count > 0) {
+        if (userMapper.findForLogin(phone) != null) {
             throw new BizException(ErrorCode.PHONE_ALREADY_EXISTS);
         }
         // 创建用户
@@ -109,17 +113,23 @@ public class AuthService {
 
     /** 刷新 Token */
     public Map<String, String> refreshToken(String refreshToken) {
-        if (!jwtTokenProvider.validateToken(refreshToken)) {
+        if (!jwtTokenProvider.validateToken(refreshToken) || !jwtTokenProvider.isRefreshToken(refreshToken)) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
         UserContext context = jwtTokenProvider.parseToken(refreshToken);
-        return Map.of(
-                "accessToken", jwtTokenProvider.createAccessToken(
-                        context.getUserId(), context.getTenantId(),
-                        context.getUserType(), context.getRoles()),
-                "refreshToken", jwtTokenProvider.createRefreshToken(
-                        context.getUserId(), context.getTenantId())
-        );
+        // Refresh credentials carry no role. Reload the current account on every refresh.
+        UserContext previous = UserContext.get();
+        try {
+            UserContext.set(context);
+            SysUser user = userMapper.selectById(context.getUserId());
+            if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+                throw new BizException(ErrorCode.USER_STATUS_DISABLED);
+            }
+            return buildTokens(user);
+        } finally {
+            if (previous == null) UserContext.clear();
+            else UserContext.set(previous);
+        }
     }
 
     /** 登出（Token 加入 Redis 黑名单） */
@@ -139,7 +149,8 @@ public class AuthService {
 
     // ==================== 验证码 ====================
 
-    public void sendSmsCode(String phone) {
+    public Map<String, String> sendSmsCode(String phone) {
+        if (phone == null || !phone.matches("1[3-9]\\d{9}")) throw new BizException(ErrorCode.PARAM_ERROR);
         // 限流：60 秒内不重复发
         String rateKey = "sms:rate:" + phone;
         if (Boolean.TRUE.equals(redisTemplate.hasKey(rateKey))) {
@@ -148,7 +159,7 @@ public class AuthService {
         String code = RandomUtil.randomNumbers(6);
         redisTemplate.opsForValue().set("sms:code:" + phone, code, 5, TimeUnit.MINUTES);
         redisTemplate.opsForValue().set(rateKey, "1", 60, TimeUnit.SECONDS);
-        log.info("验证码已发送: phone={}, code={}", phone, code); // 开发环境打印，生产接短信服务
+        return smsCodeChannel.send(phone, code);
     }
 
     // ==================== 内部方法 ====================
@@ -162,7 +173,18 @@ public class AuthService {
 
         // 更新最后登录时间
         user.setLastLoginTime(LocalDateTime.now());
-        userMapper.updateById(user);
+        UserContext previous = UserContext.get();
+        UserContext identity = new UserContext();
+        identity.setUserId(user.getId());
+        identity.setTenantId(user.getTenantId());
+        identity.setUserType(user.getUserType());
+        try {
+            UserContext.set(identity);
+            userMapper.updateById(user);
+        } finally {
+            if (previous == null) UserContext.clear();
+            else UserContext.set(previous);
+        }
 
         Map<String, String> result = new HashMap<>();
         result.put("accessToken", accessToken);

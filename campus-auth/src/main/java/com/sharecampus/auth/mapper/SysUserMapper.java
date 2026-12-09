@@ -9,5 +9,8 @@ import org.apache.ibatis.annotations.Mapper;
  */
 @Mapper
 public interface SysUserMapper extends BaseMapper<SysUser> {
-    // BaseMapper 提供了 CRUD 方法，无需额外编码
+    // 手机号有全局唯一约束。登录时尚无租户身份，验证凭证后从账号恢复租户。
+    @com.baomidou.mybatisplus.annotation.InterceptorIgnore(tenantLine = "true")
+    @org.apache.ibatis.annotations.Select("SELECT * FROM sys_user WHERE phone = #{phone} AND is_deleted = 0")
+    SysUser findForLogin(@org.apache.ibatis.annotations.Param("phone") String phone);
 }

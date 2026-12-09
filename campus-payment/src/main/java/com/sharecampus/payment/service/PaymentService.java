@@ -7,6 +7,7 @@ import com.sharecampus.common.core.exception.ErrorCode;
 import com.sharecampus.common.mq.MqConstants;
 import com.sharecampus.common.mq.MqMessage;
 import com.sharecampus.common.mq.MqSender;
+import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.common.security.UserContext;
 import com.sharecampus.payment.channel.PaymentChannel;
 import com.sharecampus.payment.entity.PayOrder;
@@ -15,21 +16,17 @@ import com.sharecampus.payment.mapper.PayOrderMapper;
 import com.sharecampus.payment.mapper.PayRefundMapper;
 import com.sharecampus.payment.feign.OrderPaymentClient;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Map;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PaymentService {
-
     private final PayOrderMapper payOrderMapper;
     private final PaymentChannel paymentChannel;
     private final MqSender mqSender;
@@ -37,102 +34,127 @@ public class PaymentService {
     private final OrderPaymentClient orderPaymentClient;
     private final PayRefundMapper payRefundMapper;
 
-    /** 发起支付 */
     @Transactional
     public PayOrder pay(Long orderId, String orderNo, BigDecimal amount, Long userId) {
+        if (amount == null || amount.signum() < 0 || amount.stripTrailingZeros().scale() > 2) throw new BizException(ErrorCode.PARAM_ERROR);
+        if (userId == null || orderId == null || orderNo == null) throw new BizException(ErrorCode.PARAM_ERROR);
         Map<String, Object> order = orderPaymentClient.paymentInfo(orderNo,
-                "campus-cloud-gateway-2026", String.valueOf(userId),
-                String.valueOf(UserContext.currentTenantId()),
+                "campus-cloud-gateway-2026", String.valueOf(userId), String.valueOf(AccessGuard.tenantId()),
                 UserContext.get() != null ? UserContext.get().getUserType() : "").getData();
-        if (order == null || !orderId.equals(((Number) order.get("orderId")).longValue())
+        if (order == null || !orderId.toString().equals(String.valueOf(order.get("orderId")))
                 || new BigDecimal(order.get("amount").toString()).compareTo(amount) != 0
-                || !userId.equals(((Number) order.get("userId")).longValue())) {
+                || !userId.toString().equals(String.valueOf(order.get("userId")))) {
             throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
         }
-        String payOrderNo = "PAY" + IdUtil.getSnowflake().nextIdStr();
+        payOrderMapper.ensureGuard(AccessGuard.tenantId(), orderNo);
+        payOrderMapper.lockGuard(AccessGuard.tenantId(), orderNo);
+        PayOrder existing = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getPayTime).orderByDesc(PayOrder::getCreateTime).last("LIMIT 1 FOR UPDATE"));
+        if (existing != null) {
+            if (!userId.equals(existing.getUserId())) throw new BizException(ErrorCode.FORBIDDEN);
+            return existing;
+        }
         PayOrder payOrder = new PayOrder();
-        payOrder.setPayOrderNo(payOrderNo);
+        payOrder.setPayOrderNo("PAY" + IdUtil.getSnowflake().nextIdStr());
         payOrder.setOrderId(orderId);
         payOrder.setOrderNo(orderNo);
         payOrder.setUserId(userId);
         payOrder.setAmount(amount);
         payOrder.setChannel(paymentChannel.channelName());
-        payOrder.setStatus("WAIT_PAY");
+        payOrder.setStatus("PAYING");
         payOrder.setExpireTime(LocalDateTime.now().plusMinutes(15));
         payOrderMapper.insert(payOrder);
-
-        // 调用支付渠道
-        String tradeNo = paymentChannel.pay(payOrderNo, amount, "校享云订单-" + orderNo);
-        payOrder.setChannelTradeNo(tradeNo);
-        payOrder.setStatus("PAYING");
+        payOrder.setChannelTradeNo(paymentChannel.pay(payOrder.getPayOrderNo(), amount, "校享云订单-" + orderNo));
         payOrderMapper.updateById(payOrder);
+        // Mock follows the same persisted success and event delivery path as a verified payment.
+        if ("mock".equals(paymentChannel.channelName())) markPaid(payOrder, "模拟渠道确认成功");
         return payOrder;
     }
 
-    /** 支付回调（幂等） */
     @Transactional
     public void handleCallback(String channelTradeNo, Map<String, String> params) {
-        String lockKey = "pay:callback:" + channelTradeNo;
-        Boolean locked = redisTemplate.opsForValue()
-                .setIfAbsent(lockKey, "1", Duration.ofSeconds(10));
-        if (Boolean.FALSE.equals(locked)) return;
-
-        try {
-            PayOrder existing = payOrderMapper.selectOne(
-                    new LambdaQueryWrapper<PayOrder>().eq(PayOrder::getChannelTradeNo, channelTradeNo));
-            // 幂等：已支付直接返回
-            if (existing != null && "PAY_SUCCESS".equals(existing.getStatus())) return;
-            // 支付单不存在（事务未提交或回调过早），抛异常等MQ重试
-            if (existing == null) {
-                log.warn("支付单不存在，等待重试: channelTradeNo={}", channelTradeNo);
-                throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
-            }
-            if (!paymentChannel.verifyCallback(params)) {
-                throw new BizException(ErrorCode.PAY_CALLBACK_ERROR);
-            }
-            existing.setStatus("PAY_SUCCESS");
-            existing.setPayTime(LocalDateTime.now());
-            existing.setCallbackData(params.toString());
-            payOrderMapper.updateById(existing);
-            mqSender.send(MqConstants.PAYMENT_EXCHANGE, "payment.callback.success",
-                    MqMessage.of("pay.success", existing.getOrderNo()));
-        } finally {
-            redisTemplate.delete(lockKey);
+        // Mock success is only generated by pay(), never by caller-supplied callbacks.
+        if ("mock".equals(paymentChannel.channelName()) || !paymentChannel.verifyCallback(params)) {
+            throw new BizException(ErrorCode.PAY_CALLBACK_ERROR);
         }
+        PayOrder existing = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getChannelTradeNo, channelTradeNo).last("FOR UPDATE"));
+        if (existing == null) throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
+        if (!existing.getAmount().toPlainString().equals(params.get("amount"))
+                || !existing.getPayOrderNo().equals(params.get("payOrderNo"))
+                || !"SUCCESS".equals(params.get("status"))) throw new BizException(ErrorCode.PAY_CALLBACK_ERROR);
+        markPaid(existing, params.toString());
     }
 
-    /** 退款 */
+    private void markPaid(PayOrder payment, String evidence) {
+        if ("PAY_SUCCESS".equals(payment.getStatus())) return;
+        if (!"PAYING".equals(payment.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        payment.setStatus("PAY_SUCCESS");
+        payment.setPayTime(LocalDateTime.now());
+        payment.setCallbackData(evidence);
+        payOrderMapper.updateById(payment);
+        mqSender.send(MqConstants.PAYMENT_EXCHANGE, "payment.callback.success",
+                MqMessage.of("pay.success", payment.getOrderNo()));
+    }
+
     @Transactional
     public PayRefund refund(String orderNo, BigDecimal amount, String reason) {
-        PayOrder payOrder = payOrderMapper.selectOne(
-                new LambdaQueryWrapper<PayOrder>().eq(PayOrder::getOrderNo, orderNo));
-        if (payOrder == null || !"PAY_SUCCESS".equals(payOrder.getStatus())) {
+        if (amount == null || amount.signum() < 0 || amount.stripTrailingZeros().scale() > 2) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        PayOrder payment = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getPayTime).orderByDesc(PayOrder::getCreateTime).last("LIMIT 1 FOR UPDATE"));
+        if (payment == null || !"PAY_SUCCESS".equals(payment.getStatus())) {
             throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
         }
-        if (amount.compareTo(payOrder.getAmount()) > 0) {
-            throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
+        if (amount.compareTo(payment.getAmount()) > 0) throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
+        if (amount.signum() == 0 && payment.getAmount().signum() > 0) throw new BizException(ErrorCode.PARAM_ERROR);
+        PayRefund refund = payRefundMapper.selectOne(new LambdaQueryWrapper<PayRefund>()
+                .eq(PayRefund::getPayOrderNo, payment.getPayOrderNo()).orderByDesc(PayRefund::getCreateTime).last("LIMIT 1"));
+        if (refund != null) {
+            if (amount.compareTo(refund.getRefundAmount()) != 0) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+            if ("REFUND_SUCCESS".equals(refund.getStatus())) return refund;
+        } else {
+            refund = new PayRefund();
+            refund.setRefundNo("RFD" + IdUtil.getSnowflake().nextIdStr());
+            refund.setPayOrderNo(payment.getPayOrderNo());
+            refund.setOrderNo(orderNo);
+            refund.setRefundAmount(amount);
+            refund.setReason(reason);
+            refund.setStatus("REFUNDING");
+            payRefundMapper.insert(refund);
         }
-        if (amount.signum() <= 0) {
-            throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
+        if (amount.signum() == 0) {
+            refund.setStatus("REFUND_SUCCESS");
+            payRefundMapper.updateById(refund);
+            return refund;
         }
-        Long activeRefunds = payRefundMapper.selectCount(new LambdaQueryWrapper<PayRefund>()
-                .eq(PayRefund::getPayOrderNo, payOrder.getPayOrderNo())
-                .in(PayRefund::getStatus, "REFUNDING", "REFUND_SUCCESS"));
-        if (activeRefunds != null && activeRefunds > 0) {
-            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        try {
+            String channelRefundNo = paymentChannel.refundWithId(refund.getRefundNo(),
+                    payment.getChannelTradeNo(), amount, payment.getAmount(), reason);
+            refund.setChannelRefundNo(channelRefundNo);
+            refund.setStatus("SUCCESS".equals(paymentChannel.queryRefund(channelRefundNo)) ? "REFUND_SUCCESS" : "REFUNDING");
+        } catch (RuntimeException exception) {
+            refund.setStatus("REFUND_FAILED");
         }
-        PayRefund refund = new PayRefund();
-        refund.setRefundNo("RFD" + IdUtil.getSnowflake().nextIdStr());
-        refund.setPayOrderNo(payOrder.getPayOrderNo());
-        refund.setOrderNo(orderNo);
-        refund.setRefundAmount(amount);
-        refund.setReason(reason);
-        refund.setStatus("REFUNDING");
-        String channelRefundNo = paymentChannel.refund(
-                payOrder.getChannelTradeNo(), amount, payOrder.getAmount(), reason);
-        refund.setChannelRefundNo(channelRefundNo);
-        refund.setStatus("REFUND_SUCCESS");
-        payRefundMapper.insert(refund);
+        payRefundMapper.updateById(refund);
         return refund;
     }
+
+    public PayOrder query(String orderNo, Long userId) {
+        PayOrder payment = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>().eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getCreateTime).last("LIMIT 1"));
+        if (payment == null) throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
+        if (!userId.equals(payment.getUserId())) throw new BizException(ErrorCode.FORBIDDEN);
+        return payment;
+    }
+
+    public Map<String, Object> reconciliationEvidence(String orderNo) {
+        PayOrder payment = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getPayTime)
+                .orderByDesc(PayOrder::getCreateTime).last("LIMIT 1"));
+        if (payment == null) throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
+        return Map.of("status", payment.getStatus(), "amount", payment.getAmount(),
+                "channelStatus", paymentChannel.query(payment.getChannelTradeNo()));
+    }
+
 }

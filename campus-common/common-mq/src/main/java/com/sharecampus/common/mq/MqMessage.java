@@ -28,6 +28,20 @@ public class MqMessage implements Serializable {
     private long timestamp;
     /** 重试次数 */
     private int retryCount;
+    private Long tenantId;
+
+    public void withTenant(Runnable action) {
+        com.sharecampus.common.security.UserContext previous = com.sharecampus.common.security.UserContext.get();
+        com.sharecampus.common.security.UserContext context = new com.sharecampus.common.security.UserContext();
+        context.setTenantId(tenantId == null ? 0L : tenantId);
+        try {
+            com.sharecampus.common.security.UserContext.set(context);
+            action.run();
+        } finally {
+            if (previous == null) com.sharecampus.common.security.UserContext.clear();
+            else com.sharecampus.common.security.UserContext.set(previous);
+        }
+    }
 
     public static MqMessage of(String type, String data) {
         return MqMessage.builder()
@@ -36,6 +50,7 @@ public class MqMessage implements Serializable {
                 .data(data)
                 .timestamp(System.currentTimeMillis())
                 .retryCount(0)
+                .tenantId(com.sharecampus.common.security.AccessGuard.tenantId())
                 .build();
     }
 }

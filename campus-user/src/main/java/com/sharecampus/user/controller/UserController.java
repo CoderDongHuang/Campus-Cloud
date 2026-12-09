@@ -28,6 +28,17 @@ public class UserController {
         return Result.success(userService.listAddresses(userId()));
     }
 
+    @GetMapping("/internal/workers/{id}/eligible")
+    public Result<Void> workerEligible(@PathVariable Long id) {
+        userService.requireWorker(id);
+        return Result.success();
+    }
+
+    @GetMapping("/internal/address/{id}")
+    public Result<UserAddress> address(@PathVariable Long id) {
+        return Result.success(userService.requireAddress(id, userId()));
+    }
+
     @PostMapping("/address")
     public Result<Void> addAddress(@RequestBody UserAddress address) {
         userService.addAddress(address, userId());
@@ -42,7 +53,7 @@ public class UserController {
     }
 
     @DeleteMapping("/address/{id}")
-    public Result<Void> deleteAddress(@PathVariable Long id) { userService.deleteAddress(id); return Result.success(); }
+    public Result<Void> deleteAddress(@PathVariable Long id) { userService.deleteAddress(id, userId()); return Result.success(); }
 
     @PutMapping("/address/{id}/default")
     public Result<Void> setDefault(@PathVariable Long id) {

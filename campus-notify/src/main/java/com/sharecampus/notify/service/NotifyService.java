@@ -1,89 +1,71 @@
 package com.sharecampus.notify.service;
-
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.sharecampus.common.mq.MqConstants;
-import com.sharecampus.common.mq.MqMessage;
-import com.sharecampus.notify.entity.MessageRecord;
-import com.sharecampus.notify.entity.UserMessage;
-import com.sharecampus.notify.mapper.MessageRecordMapper;
-import com.sharecampus.notify.mapper.UserMessageMapper;
+import com.sharecampus.common.mq.*;
+import com.sharecampus.common.security.AccessGuard;
+import com.sharecampus.notify.entity.*;
+import com.sharecampus.notify.mapper.*;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
-
-import java.time.Duration;
+import org.springframework.transaction.annotation.Transactional;
+import java.time.LocalDateTime;
 import java.util.List;
-
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NotifyService {
-
     private final MessageRecordMapper recordMapper;
     private final UserMessageMapper userMessageMapper;
-    private final StringRedisTemplate redisTemplate;
 
-    /** MQ消费：订单通知 → 站内信入库（含频率限制：同用户同类消息5分钟内不重复） */
+    @Transactional
     @RabbitListener(queues = MqConstants.NOTIFY_INBOX_QUEUE)
-    public void handleInbox(MqMessage msg) {
-        try {
-            String[] parts = msg.getData().split(":");
-            String orderNo = parts.length > 0 ? parts[0] : "";
-            Long userId = parts.length > 1 ? Long.valueOf(parts[1]) : null;
-            if (userId == null) return;
-
-            // 频率限制
-            String rateKey = "notify:rate:" + userId + ":" + msg.getType();
-            if (Boolean.FALSE.equals(redisTemplate.opsForValue()
-                    .setIfAbsent(rateKey, "1", Duration.ofMinutes(5)))) {
-                return;
-            }
-
-            String title = msg.getType().contains("paid") ? "订单支付成功"
-                    : msg.getType().contains("completed") ? "服务已完成" : "订单通知";
-
-            MessageRecord record = new MessageRecord();
-            record.setUserId(userId);
-            record.setType("INBOX");
-            record.setTitle(title);
-            record.setContent(orderNo);
-            record.setStatus(1);
-            recordMapper.insert(record);
-
-            UserMessage um = new UserMessage();
-            um.setUserId(userId);
-            um.setTitle(title);
-            um.setContent("订单 " + orderNo + " " + title);
-            um.setMsgType("INBOX");
-            um.setIsRead(0);
-            userMessageMapper.insert(um);
-
-            log.info("站内信已发送: userId={}, orderNo={}", userId, orderNo);
-        } catch (Exception e) {
-            log.error("站内信处理失败: {}", msg.getMessageId(), e);
-            throw e;
-        }
+    public void handleInbox(MqMessage message) {
+        message.withTenant(() -> persist(message, false));
     }
 
+    @Transactional
     @RabbitListener(queues = MqConstants.NOTIFY_SMS_QUEUE)
-    public void handleSms(MqMessage msg) {
-        log.info("短信通知(待对接渠道): {}", msg.getData());
+    public void handleSms(MqMessage message) {
+        message.withTenant(() -> persist(message, true));
+    }
+
+    private void persist(MqMessage message, boolean sms) {
+        String[] parts = message.getData().split(":", 2);
+        if (parts.length != 2) throw new IllegalArgumentException("通知缺少收件用户");
+        Long userId = Long.valueOf(parts[1]);
+        String eventKey = message.getMessageId() + (sms ? ":SMS" : ":INBOX");
+        String title = message.getType().contains("paid") ? "订单支付成功" : message.getType().contains("completed") ? "服务已完成" : "订单通知";
+        MessageRecord record = new MessageRecord();
+        record.setId(cn.hutool.core.util.IdUtil.getSnowflake().nextId());
+        record.setEventKey(eventKey);
+        record.setTenantId(AccessGuard.tenantId());
+        record.setUserId(userId);
+        record.setType(sms ? "SMS_MOCK" : "INBOX");
+        record.setTitle(title);
+        record.setContent(parts[0]);
+        record.setStatus(1);
+        record.setCreateTime(LocalDateTime.now());
+        record.setUpdateTime(LocalDateTime.now());
+        record.setIsDeleted(0);
+        if (recordMapper.insertOnce(record) == 0) return;
+        if (sms) return;
+        UserMessage inbox = new UserMessage();
+        inbox.setTenantId(AccessGuard.tenantId());
+        inbox.setUserId(userId);
+        inbox.setTitle(title);
+        inbox.setContent("订单 " + parts[0] + " " + title);
+        inbox.setMsgType("INBOX");
+        inbox.setIsRead(0);
+        inbox.setCreateTime(LocalDateTime.now());
+        inbox.setIsDeleted(0);
+        userMessageMapper.insert(inbox);
     }
 
     public List<MessageRecord> myMessages(Long userId) {
-        return recordMapper.selectList(
-                new LambdaQueryWrapper<MessageRecord>()
-                        .eq(MessageRecord::getUserId, userId)
-                        .orderByDesc(MessageRecord::getCreateTime));
+        return recordMapper.selectList(new LambdaQueryWrapper<MessageRecord>().eq(MessageRecord::getUserId, userId).orderByDesc(MessageRecord::getCreateTime));
     }
-
     public List<UserMessage> myInbox(Long userId, int page, int size) {
-        return userMessageMapper.selectList(
-                new LambdaQueryWrapper<UserMessage>()
-                        .eq(UserMessage::getUserId, userId)
-                        .orderByDesc(UserMessage::getCreateTime)
-                        .last("LIMIT " + ((page - 1) * size) + "," + size));
+        if (page < 1 || size < 1 || size > 100) throw new IllegalArgumentException("分页参数无效");
+        return userMessageMapper.selectList(new LambdaQueryWrapper<UserMessage>().eq(UserMessage::getUserId, userId)
+                .orderByDesc(UserMessage::getCreateTime).last("LIMIT " + ((long)(page - 1) * size) + "," + size));
     }
 }

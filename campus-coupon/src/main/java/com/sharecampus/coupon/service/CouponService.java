@@ -7,6 +7,9 @@ import com.sharecampus.coupon.entity.UserCoupon;
 import com.sharecampus.coupon.mapper.CouponTemplateMapper;
 import com.sharecampus.coupon.mapper.CouponUseLogMapper;
 import com.sharecampus.coupon.mapper.UserCouponMapper;
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.exception.ErrorCode;
+import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.common.mq.MqMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,13 +18,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
@@ -32,15 +30,34 @@ public class CouponService {
     private final UserCouponMapper userCouponMapper;
     private final StringRedisTemplate redisTemplate;
 
-    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
-            10, 20, 60, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(1000),
-            new ThreadPoolExecutor.CallerRunsPolicy()
-    );
-
     // ===== 券模板管理 =====
 
     public void createTemplate(CouponTemplate template) {
+        AccessGuard.requireRole("ADMIN");
+        if (template.getType() == null) template.setType("FULL_REDUCTION");
+        if (template.getGrabType() == null) template.setGrabType("RECEIVE");
+        if (template.getUseThreshold() == null) template.setUseThreshold(BigDecimal.ZERO);
+        if (template.getStatus() == null) template.setStatus(1);
+        if (template.getName() == null || template.getName().isBlank() || template.getName().length() > 100
+                || !List.of("FULL_REDUCTION", "DISCOUNT", "DIRECT_REDUCTION").contains(template.getType())
+                || !List.of("GRAB", "SEND", "RECEIVE").contains(template.getGrabType())
+                || template.getDiscountValue() == null || template.getDiscountValue().signum() <= 0
+                || template.getDiscountValue().scale() > 2
+                || "DISCOUNT".equals(template.getType()) && template.getDiscountValue().compareTo(BigDecimal.TEN) > 0
+                || template.getUseThreshold().signum() < 0 || template.getUseThreshold().scale() > 2
+                || template.getTotalStock() == null || template.getTotalStock() < 1
+                || template.getValidDays() == null || template.getValidDays() < 1
+                || !List.of(0, 1).contains(template.getStatus())
+                || template.getGrabStartTime() != null && template.getGrabEndTime() != null
+                    && !template.getGrabEndTime().isAfter(template.getGrabStartTime())) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        template.setId(null);
+        template.setTenantId(AccessGuard.tenantId());
+        template.setCreateTime(null);
+        template.setUpdateTime(null);
+        template.setIsDeleted(0);
+        template.setUserLimit(1);
         templateMapper.insert(template);
     }
 
@@ -53,17 +70,25 @@ public class CouponService {
 
     @Transactional
     public void handleGrabSuccess(Long templateId, Long userId) {
-        CouponTemplate template = templateMapper.selectById(templateId);
-        if (template == null) return;
+        CouponTemplate template = templateMapper.selectOne(new LambdaQueryWrapper<CouponTemplate>().eq(CouponTemplate::getId, templateId).last("FOR UPDATE"));
+        if (template == null) throw new BizException(ErrorCode.COUPON_STOCK_ZERO);
 
-        // 幂等检查
+        // 在模板行锁内先检查重复投递，库存耗尽后重试仍保持幂等。
         Long count = userCouponMapper.selectCount(new LambdaQueryWrapper<UserCoupon>()
                 .eq(UserCoupon::getTemplateId, templateId)
                 .eq(UserCoupon::getUserId, userId));
         if (count > 0) return;
 
+        if (template == null || !Integer.valueOf(1).equals(template.getStatus())
+                || template.getTotalStock() == null || template.getTotalStock() <= 0
+                || template.getGrabStartTime() != null && template.getGrabStartTime().isAfter(LocalDateTime.now())
+                || template.getGrabEndTime() != null && template.getGrabEndTime().isBefore(LocalDateTime.now())) {
+            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.COUPON_STOCK_ZERO);
+        }
+
         // 扣 MySQL 库存
-        templateMapper.decrStock(templateId);
+        if (templateMapper.decrStock(templateId) == 0) throw new com.sharecampus.common.core.exception.BizException(
+                com.sharecampus.common.core.exception.ErrorCode.COUPON_STOCK_ZERO);
 
         // 发券
         UserCoupon coupon = new UserCoupon();
@@ -78,43 +103,9 @@ public class CouponService {
 
     // ===== 批量发券（分布式锁防重） =====
 
+    @Transactional
     public void batchSend(Long templateId, List<Long> userIds) {
-        List<List<Long>> partitions = cn.hutool.core.collection.ListUtil.partition(userIds, 100);
-        CountDownLatch latch = new CountDownLatch(partitions.size());
-
-        for (List<Long> partition : partitions) {
-            executor.submit(() -> {
-                try {
-                    for (Long userId : partition) {
-                        sendOne(templateId, userId);
-                    }
-                } finally {
-                    latch.countDown();
-                }
-            });
-        }
-        try { latch.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-    }
-
-    private void sendOne(Long templateId, Long userId) {
-        String lockKey = "coupon:send:" + templateId + ":" + userId;
-        Boolean locked = redisTemplate.opsForValue()
-                .setIfAbsent(lockKey, "1", Duration.ofSeconds(10));
-        if (Boolean.FALSE.equals(locked)) return;
-
-        try {
-            Long count = userCouponMapper.selectCount(new LambdaQueryWrapper<UserCoupon>()
-                    .eq(UserCoupon::getTemplateId, templateId)
-                    .eq(UserCoupon::getUserId, userId));
-            if (count > 0) return;
-            UserCoupon coupon = new UserCoupon();
-            coupon.setTemplateId(templateId);
-            coupon.setUserId(userId);
-            coupon.setStatus("UNUSED");
-            userCouponMapper.insert(coupon);
-        } finally {
-            redisTemplate.delete(lockKey);
-        }
+        for (Long userId : userIds) handleGrabSuccess(templateId, userId);
     }
 
     // ===== 定时任务 =====
@@ -139,62 +130,72 @@ public class CouponService {
 
     private final CouponUseLogMapper useLogMapper;
 
-    /** 下单时锁定优惠券（状态 UNUSED → LOCKED） */
     @Transactional
-    public boolean lockCoupon(Long couponId, String orderNo) {
-        UserCoupon coupon = userCouponMapper.selectById(couponId);
-        if (coupon == null || !"UNUSED".equals(coupon.getStatus())) return false;
+    public BigDecimal lockForOrder(Long couponId, String orderNo, Long userId, BigDecimal total) {
+        UserCoupon coupon = userCouponMapper.selectOne(new LambdaQueryWrapper<UserCoupon>()
+                .eq(UserCoupon::getId, couponId).last("FOR UPDATE"));
+        if (coupon == null || !userId.equals(coupon.getUserId()) || coupon.getExpireTime() == null
+                || !coupon.getExpireTime().isAfter(LocalDateTime.now())
+                || !"UNUSED".equals(coupon.getStatus()) && !("LOCKED".equals(coupon.getStatus()) && orderNo.equals(coupon.getUsedOrderNo()))
+                || total.compareTo(coupon.getUseThreshold() == null ? BigDecimal.ZERO : coupon.getUseThreshold()) < 0) {
+            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.COUPON_NOT_MATCH);
+        }
+        CouponTemplate template = templateMapper.selectById(coupon.getTemplateId());
+        if (template == null) throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.COUPON_NOT_MATCH);
+        BigDecimal discount = coupon.getDiscountValue();
+        if ("DISCOUNT".equals(template.getType())) {
+            if (discount == null || discount.signum() < 0 || discount.compareTo(BigDecimal.TEN) > 0) {
+                throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.COUPON_NOT_MATCH);
+            }
+            discount = total.multiply(BigDecimal.ONE.subtract(discount.movePointLeft(1)));
+        }
+        if (discount == null || discount.signum() < 0) throw new com.sharecampus.common.core.exception.BizException(
+                com.sharecampus.common.core.exception.ErrorCode.COUPON_NOT_MATCH);
         coupon.setStatus("LOCKED");
+        coupon.setLockedTime(LocalDateTime.now());
         coupon.setUsedOrderNo(orderNo);
         userCouponMapper.updateById(coupon);
-        // 使用日志
+        return discount.min(total).setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    @Transactional
+    public void releaseOrder(String orderNo) { transitionOrder(orderNo, false); }
+
+    private void transitionOrder(String orderNo, boolean paid) {
+        UserCoupon coupon = userCouponMapper.selectOne(new LambdaQueryWrapper<UserCoupon>()
+                .eq(UserCoupon::getUsedOrderNo, orderNo).last("FOR UPDATE"));
+        if (coupon == null) return;
+        if (!"LOCKED".equals(coupon.getStatus()) && (paid || !"USED".equals(coupon.getStatus()))) return;
+        String nextStatus = paid ? "USED" : coupon.getExpireTime().isAfter(LocalDateTime.now()) ? "UNUSED" : "EXPIRED";
+        var update = new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserCoupon>()
+                .eq(UserCoupon::getId, coupon.getId()).eq(UserCoupon::getStatus, coupon.getStatus())
+                .set(UserCoupon::getStatus, nextStatus)
+                .set(UserCoupon::getLockedTime, null)
+                .set(UserCoupon::getUsedTime, paid ? LocalDateTime.now() : null);
+        if (!paid) update.set(UserCoupon::getUsedOrderNo, null);
+        userCouponMapper.update(null, update);
         CouponUseLog useLog = new CouponUseLog();
-        useLog.setCouponId(couponId);
+        useLog.setCouponId(coupon.getId());
+        useLog.setTenantId(coupon.getTenantId());
         useLog.setTemplateId(coupon.getTemplateId());
         useLog.setUserId(coupon.getUserId());
         useLog.setOrderNo(orderNo);
-        useLog.setAction("LOCK");
-        useLogMapper.insert(useLog);
-        return true;
-    }
-
-    /** 支付成功后核销优惠券（LOCKED → USED） */
-    @Transactional
-    public void useCoupon(Long couponId) {
-        UserCoupon coupon = userCouponMapper.selectById(couponId);
-        if (coupon == null || !"LOCKED".equals(coupon.getStatus())) return;
-        coupon.setStatus("USED");
-        coupon.setUsedTime(java.time.LocalDateTime.now());
-        userCouponMapper.updateById(coupon);
-        CouponUseLog useLog = new CouponUseLog();
-        useLog.setCouponId(couponId);
-        useLog.setTemplateId(coupon.getTemplateId());
-        useLog.setUserId(coupon.getUserId());
-        useLog.setOrderNo(coupon.getUsedOrderNo());
-        useLog.setAction("USE");
+        useLog.setAction(paid ? "USE" : "RETURN");
+        useLog.setCreateTime(LocalDateTime.now());
         useLogMapper.insert(useLog);
     }
 
-    /** 取消订单退回优惠券（LOCKED → UNUSED） */
     @Transactional
-    public void returnCoupon(Long couponId) {
-        UserCoupon coupon = userCouponMapper.selectById(couponId);
-        if (coupon == null || !"LOCKED".equals(coupon.getStatus())) return;
-        coupon.setStatus("UNUSED");
-        coupon.setUsedOrderNo(null);
-        userCouponMapper.updateById(coupon);
-        CouponUseLog useLog = new CouponUseLog();
-        useLog.setCouponId(couponId);
-        useLog.setTemplateId(coupon.getTemplateId());
-        useLog.setUserId(coupon.getUserId());
-        useLog.setAction("RETURN");
-        useLogMapper.insert(useLog);
+    @org.springframework.amqp.rabbit.annotation.RabbitListener(queues = "order.coupon.resources.queue")
+    public void onOrder(MqMessage message) {
+        message.withTenant(() -> transitionOrder(message.getData(), "order.resource.paid".equals(message.getType())));
     }
 
     // ===== 我的优惠券 =====
 
     public List<UserCoupon> myCoupons(String status) {
         return userCouponMapper.selectList(new LambdaQueryWrapper<UserCoupon>()
+                .eq(UserCoupon::getUserId, com.sharecampus.common.security.AccessGuard.userId())
                 .eq(status != null, UserCoupon::getStatus, status)
                 .orderByDesc(UserCoupon::getCreateTime));
     }

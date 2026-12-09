@@ -13,6 +13,8 @@ spring:
       port: 6379
       password: ${REDIS_PASSWORD}
   rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
     host: localhost
     port: 5672
     username: guest
@@ -31,3 +33,7 @@ xxl:
     executor:
       appname: campus-${spring.application.name}
       port: 9999
+
+campus:
+  events:
+    outbox-enabled: true

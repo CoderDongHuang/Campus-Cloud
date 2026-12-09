@@ -1,85 +1,94 @@
 package com.sharecampus.im.service;
 
-import com.sharecampus.common.mq.MqConstants;
-import com.sharecampus.common.mq.MqMessage;
-import com.sharecampus.common.security.UserContext;
+import com.sharecampus.common.core.exception.*;
+import com.sharecampus.common.mq.*;
+import com.sharecampus.common.security.*;
 import com.sharecampus.im.entity.ImMessage;
+import com.sharecampus.im.feign.OrderAccessClient;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.*;
+import org.springframework.data.mongodb.core.query.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import java.util.*;
 
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
-
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ImService {
-
     private final MongoTemplate mongoTemplate;
     private final StringRedisTemplate redisTemplate;
+    private final OrderAccessClient orderClient;
 
-    /** MQ 消费：系统消息卡片 → IM消息持久化 + 推送 */
     @RabbitListener(queues = MqConstants.IM_SYSTEM_QUEUE)
-    public void handleSystemCard(MqMessage msg) {
-        try {
-            // msg.data 格式: "orderNo:userId:title:content"
-            String[] parts = msg.getData().split(":", 4);
-            String orderNo = parts.length > 0 ? parts[0] : "";
-            Long userId = parts.length > 1 ? Long.valueOf(parts[1]) : null;
-            String title = parts.length > 2 ? parts[2] : "系统通知";
-            String content = parts.length > 3 ? parts[3] : "";
-
-            ImMessage imMsg = new ImMessage();
-            imMsg.setSessionId(orderNo);
-            imMsg.setSenderId(0L);
-            imMsg.setSenderType("SYSTEM");
-            imMsg.setMsgType("SYSTEM_CARD");
-            imMsg.setContent(title + ": " + content);
-            imMsg.setCreatedAt(new Date());
-            mongoTemplate.insert(imMsg);
-
-            // 离线消息推送到Redis
-            saveOffline(userId, content);
-            log.info("系统卡片已推送: userId={}, orderNo={}", userId, orderNo);
-        } catch (Exception e) {
-            log.error("系统卡片处理失败: {}", msg.getMessageId(), e);
-        }
+    public void handleSystemCard(MqMessage event) {
+        event.withTenant(() -> {
+            String[] parts = event.getData().split(":", 4);
+            ImMessage message = new ImMessage();
+            message.setId(event.getMessageId());
+            message.setTenantId(AccessGuard.tenantId());
+            message.setSessionId(parts[0]);
+            message.setReceiverId(Long.valueOf(parts[1]));
+            message.setSenderId(0L);
+            message.setSenderType("SYSTEM");
+            message.setMsgType("SYSTEM_CARD");
+            message.setContent(parts[2] + " " + parts[3]);
+            message.setCreatedAt(new Date(event.getTimestamp()));
+            mongoTemplate.save(message);
+        });
     }
 
-    /** 保存消息到 MongoDB */
-    public ImMessage saveMessage(ImMessage msg) {
-        msg.setCreatedAt(new Date());
-        return mongoTemplate.insert(msg);
+    public ImMessage saveMessage(ImMessage input) {
+        Map<?, ?> order = requireSession(input.getSessionId());
+        Long senderId = AccessGuard.userId();
+        Object other = senderId.toString().equals(String.valueOf(order.get("userId"))) ? order.get("workerId") : order.get("userId");
+        if (other == null) throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "师傅接单后可发送消息");
+        if (input.getContent() == null || input.getContent().isBlank() || input.getContent().length() > 2000
+                || input.getId() == null || !input.getId().matches("[a-zA-Z0-9-]{1,64}")) throw new BizException(ErrorCode.PARAM_ERROR);
+        String id = AccessGuard.tenantId() + ":" + senderId + ":" + input.getId();
+        Update update = new Update().setOnInsert("tenantId", AccessGuard.tenantId())
+                .setOnInsert("sessionId", input.getSessionId()).setOnInsert("senderId", senderId)
+                .setOnInsert("receiverId", Long.valueOf(other.toString()))
+                .setOnInsert("senderType", UserContext.get().getUserType()).setOnInsert("msgType", "TEXT")
+                .setOnInsert("content", input.getContent().trim()).setOnInsert("createdAt", new Date());
+        return mongoTemplate.findAndModify(Query.query(Criteria.where("_id").is(id)), update,
+                FindAndModifyOptions.options().upsert(true).returnNew(true), ImMessage.class);
     }
 
-    /** 查询会话历史消息 */
     public List<ImMessage> getMessages(String sessionId, int page, int size) {
-        Query query = Query.query(Criteria.where("sessionId").is(sessionId));
-        query.skip((long) (page - 1) * size).limit(size);
+        requireSession(sessionId);
+        if (page < 1 || size < 1 || size > 100) throw new BizException(ErrorCode.PARAM_ERROR);
+        Query query = Query.query(tenantCriteria().and("sessionId").is(sessionId));
+        query.with(Sort.by(Sort.Direction.DESC, "createdAt", "_id")).skip((long) (page - 1) * size).limit(size);
         return mongoTemplate.find(query, ImMessage.class);
     }
 
-    /** 拉取离线消息 */
+    public void acknowledge(String sessionId) {
+        requireSession(sessionId);
+        mongoTemplate.updateMulti(Query.query(tenantCriteria().and("sessionId").is(sessionId)
+                .and("receiverId").is(AccessGuard.userId()).and("readAt").is(null)),
+                new Update().set("readAt", new Date()), ImMessage.class);
+    }
+
+    public long unread() {
+        return mongoTemplate.count(Query.query(tenantCriteria().and("receiverId").is(AccessGuard.userId())
+                .and("readAt").is(null)), ImMessage.class);
+    }
+
+    private Map<?, ?> requireSession(String sessionId) {
+        var response = orderClient.detail(sessionId);
+        if (response.getCode() != 200 || response.getData() == null
+                || !(response.getData().get("order") instanceof Map<?, ?> order)) throw new BizException(ErrorCode.FORBIDDEN);
+        return order;
+    }
+
+    private Criteria tenantCriteria() {
+        if (AccessGuard.tenantId() == 0) return new Criteria().orOperator(Criteria.where("tenantId").is(0L), Criteria.where("tenantId").is(null));
+        return Criteria.where("tenantId").is(AccessGuard.tenantId());
+    }
+
     public List<String> pullOffline(Long userId) {
-        String key = "im:offline:" + userId;
-        return redisTemplate.opsForList().range(key, 0, -1);
-    }
-
-    /** 存储离线消息 */
-    public void saveOffline(Long userId, String message) {
-        String key = "im:offline:" + userId;
-        redisTemplate.opsForList().rightPush(key, message);
-    }
-
-    /** 未读计数 +1 */
-    public void incrUnread(Long userId, String sessionId) {
-        redisTemplate.opsForHash().increment("im:unread:" + userId, sessionId, 1);
+        return redisTemplate.opsForList().range("im:offline:" + AccessGuard.tenantId() + ":" + userId, 0, 99);
     }
 }

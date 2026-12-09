@@ -1,0 +1,84 @@
+package com.sharecampus.im.service;
+
+import com.sharecampus.common.core.exception.BizException;
+import com.sharecampus.common.core.model.Result;
+import com.sharecampus.common.security.UserContext;
+import com.sharecampus.im.entity.ImMessage;
+import com.sharecampus.im.feign.OrderAccessClient;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import java.util.Map;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class ImServiceTest {
+    private final MongoTemplate mongo = mock(MongoTemplate.class);
+    private final OrderAccessClient orders = mock(OrderAccessClient.class);
+    private final ImService service = new ImService(mongo, mock(StringRedisTemplate.class), orders);
+
+    @BeforeEach void identity() {
+        UserContext context = new UserContext();
+        context.setTenantId(3L);
+        context.setUserId(7L);
+        context.setUserType("STUDENT");
+        UserContext.set(context);
+    }
+    @AfterEach void clear() { UserContext.clear(); }
+    private void order() {
+        when(orders.detail("ORD-1")).thenReturn(Result.success(Map.of("order", Map.of("userId", "7", "workerId", "9"))));
+    }
+
+    @Test void senderAndRecipientAreDerivedFromAuthorizedOrder() {
+        order();
+        ImMessage input = new ImMessage();
+        input.setId("client-uuid");
+        input.setSessionId("ORD-1");
+        input.setSenderId(666L);
+        input.setReceiverId(888L);
+        input.setContent(" hello ");
+        service.saveMessage(input);
+        service.saveMessage(input);
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).findAndModify(query.capture(), update.capture(), any(FindAndModifyOptions.class), eq(ImMessage.class));
+        assertEquals("3:7:client-uuid", query.getValue().getQueryObject().get("_id"));
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$setOnInsert");
+        assertEquals(7L, fields.get("senderId"));
+        assertEquals(9L, fields.get("receiverId"));
+        assertEquals(3L, fields.get("tenantId"));
+        assertEquals("hello", fields.get("content"));
+    }
+
+    @Test void deniedSessionNeverReadsOrWritesMessages() {
+        when(orders.detail("ORD-1")).thenReturn(Result.fail(403, "forbidden"));
+        assertThrows(BizException.class, () -> service.getMessages("ORD-1", 1, 20));
+        verifyNoInteractions(mongo);
+    }
+
+    @Test void historyUsesTenantAndStablePagination() {
+        order();
+        service.getMessages("ORD-1", 2, 20);
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).find(query.capture(), eq(ImMessage.class));
+        assertEquals(3L, query.getValue().getQueryObject().get("tenantId"));
+        assertEquals(20L, query.getValue().getSkip());
+        assertEquals(-1, query.getValue().getSortObject().get("_id"));
+    }
+
+    @Test void readAcknowledgmentOnlyChangesCurrentRecipient() {
+        order();
+        service.acknowledge("ORD-1");
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).updateMulti(query.capture(), any(Update.class), eq(ImMessage.class));
+        assertEquals(7L, query.getValue().getQueryObject().get("receiverId"));
+        assertEquals(3L, query.getValue().getQueryObject().get("tenantId"));
+    }
+}

@@ -20,6 +20,20 @@ import com.sharecampus.common.security.UserContext;
 public class ProductController {
 
     private final ProductService productService;
+    private final com.sharecampus.product.service.ReservationService reservationService;
+
+    @PostMapping("/internal/reservations")
+    public Result<com.sharecampus.product.entity.ServiceReservation> reserve(@RequestBody Map<String, String> body) {
+        return Result.success(reservationService.reserve(body.get("orderNo"), Long.valueOf(body.get("skuId")),
+                java.time.LocalDateTime.parse(body.get("appointmentTime"))));
+    }
+
+    @DeleteMapping("/internal/reservations/{orderNo}")
+    public Result<Void> release(@PathVariable String orderNo) {
+        reservationService.release(orderNo);
+        return Result.success();
+    }
+
 
     @GetMapping("/spu/top")
     public Result<List<ProductSpu>> spuTop(@RequestParam(defaultValue = "5") int n) {
