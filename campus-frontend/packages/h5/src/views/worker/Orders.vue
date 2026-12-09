@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
+import AftercarePanel from '@shared/components/AftercarePanel.vue'
 const router = useRouter()
 const pool = ref(true)
 const orders = ref<any[]>([])
@@ -39,5 +40,6 @@ onMounted(() => load(true))
     </van-cell>
     <van-empty v-if="!loading && !orders.length" description="暂无工单" />
     <van-button v-if="!finished" block :loading="loading" @click="load()">加载更多</van-button>
+    <AftercarePanel />
   </div>
 </template>

@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { appUrl } from '@shared/utils/navigation'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -39,8 +40,7 @@ router.beforeEach((to, _from, next) => {
     return
   }
   if (!localStorage.getItem('accessToken')) {
-    const login = new URL('/login', window.location.href)
-    login.port = '3000'
+    const login = appUrl('admin', '/login')
     window.location.assign(login.toString())
     return
   }

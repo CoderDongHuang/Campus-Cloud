@@ -17,7 +17,9 @@ import static org.mockito.Mockito.*;
 class TenantPolicyTest {
     private final TenantMapper tenants = mock(TenantMapper.class);
     private final TenantPackageMapper packages = mock(TenantPackageMapper.class);
-    private final TenantService service = new TenantService(tenants, packages, mock(OrderFeignClient.class));
+    private final OrderFeignClient orders = mock(OrderFeignClient.class);
+    private final com.sharecampus.tenant.feign.FileUsageClient files = mock(com.sharecampus.tenant.feign.FileUsageClient.class);
+    private final TenantService service = new TenantService(tenants, packages, orders, files);
     @AfterEach void clear() { UserContext.clear(); }
 
     private void identity(long tenantId) {
@@ -41,6 +43,7 @@ class TenantPolicyTest {
         plan.setStatus(1);
         plan.setMaxOrders(100);
         plan.setMaxWorkers(5);
+        plan.setMaxStorageMb(100);
         when(packages.selectById(1L)).thenReturn(plan);
         return plan;
     }
@@ -71,6 +74,7 @@ class TenantPolicyTest {
         TenantPackage plan = plan();
         assertEquals(100, service.policy(3L).get("maxOrders"));
         assertEquals(5, service.policy(3L).get("maxWorkers"));
+        assertEquals(100, service.policy(3L).get("maxStorageMb"));
         plan.setStatus(0);
         assertThrows(BizException.class, () -> service.policy(3L));
     }
@@ -84,5 +88,16 @@ class TenantPolicyTest {
         assertEquals(expected, tenant.getExpireTime());
         assertEquals(1, tenant.getStatus());
         assertThrows(BizException.class, () -> service.renew(3L, 1L, 0));
+    }
+
+    @Test void usageReturnsMeasuredStorageAndRejectsForeignTenant() {
+        identity(3L);
+        when(orders.tenantTodayOrders(anyLong())).thenReturn(com.sharecampus.common.core.model.Result.success(2L));
+        when(files.usage(anyLong())).thenReturn(com.sharecampus.common.core.model.Result.success(java.util.Map.of("usedBytes", 123L, "storageMeasurement", "MEASURED")));
+        assertEquals(123L, service.getUsage(3L).get("usedBytes"));
+        assertThrows(BizException.class, () -> service.getUsage(4L));
+        identity(0L);
+        assertEquals(2L, service.getUsage(4L).get("todayOrders"));
+        org.mockito.Mockito.verify(files).usage(4L);
     }
 }

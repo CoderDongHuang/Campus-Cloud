@@ -14,6 +14,8 @@ let refreshes = 0
 let denyExpired = false
 let denyRefresh = false
 let createdTemplate = null
+let aftercareCase = null
+const aftercareLogs = []
 
 async function context(browser, role = 'STUDENT') {
   const context = await browser.newContext({ viewport: { width: role === 'ADMIN' ? 1440 : 390, height: 900 } })
@@ -37,6 +39,20 @@ async function context(browser, role = 'STUDENT') {
       return denyRefresh ? respond(null, 401, 401) : respond({ accessToken: 'fresh', refreshToken: 'new-refresh', userId: '7', userType: 'ADMIN', nickname: '管理员' })
     }
     if (denyExpired && request.headers().authorization === 'Bearer expired') return respond(null, 401, 401)
+    if (path === '/order/aftercare' && method === 'GET') return respond(aftercareCase ? [aftercareCase] : [])
+    if (path === '/order/aftercare' && method === 'POST') {
+      assert.match(body.requestId, /^[\da-f-]{36}$/)
+      aftercareCase = { ...body, id: '41', status: 'OPEN', workerId: '9' }
+      aftercareLogs.push({ id: '1', status: 'OPEN', remark: body.reason })
+      return respond(aftercareCase)
+    }
+    if (path === '/order/aftercare/41' && method === 'GET') return respond({ case: aftercareCase, logs: aftercareLogs })
+    if (path === '/order/aftercare/41' && method === 'PUT') {
+      const statuses = { ACCEPT: 'IN_PROGRESS', SUBMIT: 'WAIT_CONFIRM', CONFIRM: 'RESOLVED', APPEAL: 'APPEALED' }
+      aftercareCase.status = statuses[body.action]
+      aftercareLogs.push({ id: String(aftercareLogs.length + 1), status: aftercareCase.status, remark: body.remark })
+      return respond(null)
+    }
     if (path === '/user/address/list') return respond(addresses)
     if (path === '/user/address' && method === 'POST') { addresses.push({ ...body, id: '88' }); return respond(null) }
     if (/^\/user\/address\/\d+$/.test(path) && method === 'DELETE') { addresses = addresses.filter(item => item.id !== path.split('/').pop()); return respond(null) }
@@ -68,6 +84,7 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/settlement/admin/reconciliation') return respond(method === 'GET' ? [{ order_no: 'ORD-UI', status: 'OPEN', detail: '支付与分账金额不一致' }] : null)
     if (path === '/tenant/admin/list') return respond([{ id: '3', name: '测试学校', status: 0 }])
     if (path === '/tenant/packages') return respond([{ id: '1', name: '校园试点', price: 0, maxOrders: 1000, maxWorkers: 100, maxStorageMb: 100 }])
+    if (path === '/tenant/usage') return respond({ todayOrders: 2, usedBytes: 1048576, reservedBytes: 524288, objectCount: 3, storageMeasurement: 'MEASURED' })
     if (path === '/tenant/admin/3/audit') return respond(null)
     failures.push(`Unhandled ${method} ${path}`)
     return respond(null, 404, 404)
@@ -135,7 +152,7 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.reload()
       await page.getByRole('button', { name: '验收通过' }).click()
       await clickConfirm(page)
-      await page.getByRole('textbox').fill('服务已验收')
+      await page.locator('.van-field textarea').fill('服务已验收')
       await page.getByRole('button', { name: '提交评价' }).click()
       await page.getByText('待审核', { exact: true }).waitFor()
       assert.equal(review.orderId, largeId)
@@ -157,6 +174,10 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.getByRole('button', { name: '执行对账' }).click()
       await page.getByText('支付与分账金额不一致', { exact: true }).waitFor()
       await page.goto(`${admin}/tenant`)
+      await page.getByText('今日订单 2').waitFor()
+      await page.getByText('已存储 1.00 MB').waitFor()
+      await page.getByText('上传预占 0.50 MB').waitFor()
+      assert.ok(calls.some(call => call.path === '/tenant/usage' && call.query === '?tenantId=3'))
       await page.getByRole('button', { name: '通过', exact: true }).click()
       assert.ok(calls.some(call => call.path === '/tenant/admin/3/audit'))
       await ctx.close()
@@ -171,6 +192,39 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).click()
       await page.getByRole('cell', { name: '后台测试券', exact: true }).waitFor()
       await ctx.close()
+    })
+    await run('学生返修、后台受理、师傅处理、学生确认及申诉', async () => {
+      const student = await context(browser)
+      const page = await student.newPage()
+      await page.goto(`${h5}/student/orders/ORD-UI`)
+      await page.getByLabel('问题说明').fill('服务完成后再次故障')
+      await page.getByRole('button', { name: '提交售后申请', exact: true }).click()
+      await page.getByRole('button', { name: 'ORD-UI · 返修 · 待受理', exact: true }).waitFor()
+      const adminContext = await context(browser, 'ADMIN')
+      const operations = await adminContext.newPage()
+      await operations.goto(`${admin}/order`)
+      await operations.getByRole('button', { name: 'ORD-UI · 返修 · 待受理', exact: true }).click()
+      await operations.getByLabel('处理说明').fill('已安排返修')
+      await operations.getByRole('button', { name: '受理并派单', exact: true }).click()
+      await operations.getByRole('button', { name: 'ORD-UI · 返修 · 处理中', exact: true }).waitFor()
+      const worker = await context(browser, 'WORKER')
+      const task = await worker.newPage()
+      await task.goto(`${h5}/worker/orders`)
+      await task.getByRole('button', { name: 'ORD-UI · 返修 · 处理中', exact: true }).click()
+      await task.getByLabel('处理说明').fill('已处理完成')
+      await task.getByRole('button', { name: '提交售后处理结果', exact: true }).click()
+      await task.getByRole('button', { name: 'ORD-UI · 返修 · 待确认', exact: true }).waitFor()
+      await page.reload()
+      await page.getByRole('button', { name: 'ORD-UI · 返修 · 待确认', exact: true }).click()
+      await page.getByLabel('处理说明').fill('确认恢复')
+      await page.getByRole('button', { name: '确认售后解决', exact: true }).click()
+      await page.getByRole('button', { name: 'ORD-UI · 返修 · 已解决', exact: true }).waitFor()
+      await page.getByLabel('处理说明').fill('补充问题申诉')
+      await page.getByRole('button', { name: '提交申诉', exact: true }).click()
+      await page.getByRole('button', { name: 'ORD-UI · 返修 · 申诉中', exact: true }).waitFor()
+      await student.close()
+      await adminContext.close()
+      await worker.close()
     })
     await run('并发401共享一次Token刷新并重发请求', async () => {
       denyExpired = true
@@ -195,6 +249,6 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await ctx.close()
     })
     assert.deepEqual(failures, [])
-    console.log('Browser flow checks passed: 7. APIs were fixture-controlled.')
+    console.log('Browser flow checks passed: 8. APIs were fixture-controlled.')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); console.error(JSON.stringify(calls.slice(-15), null, 2)); console.error(failures); process.exitCode = 1 })

@@ -28,6 +28,8 @@ import java.util.List;
 public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     private final JwtTokenProvider jwtTokenProvider;
+    @Value("${campus.gateway.shared-key:${CAMPUS_GATEWAY_SHARED_KEY:campus-cloud-gateway-2026}}")
+    private String gatewayKey;
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     private static final List<String> whiteUrls = java.util.List.of(
@@ -57,7 +59,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         // 1. 白名单放行
         if (isWhiteUrl(path)) {
             exchange = exchange.mutate().request(request -> request.headers(headers ->
-                    headers.set("X-Gateway-Key", "campus-cloud-gateway-2026"))).build();
+                    headers.set("X-Gateway-Key", gatewayKey))).build();
             return chain.filter(exchange);
         }
 
@@ -84,7 +86,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
                         headers.remove("X-Tenant-Id");
                         headers.remove("X-User-Type");
                         headers.remove("X-Roles");
-                        headers.set("X-Gateway-Key", "campus-cloud-gateway-2026");
+                        headers.set("X-Gateway-Key", gatewayKey);
                         headers.set("X-User-Id", String.valueOf(context.getUserId()));
                         headers.set("X-Tenant-Id", String.valueOf(context.getTenantId()));
                         headers.set("X-User-Type", context.getUserType() != null ? context.getUserType() : "");

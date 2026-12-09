@@ -58,6 +58,7 @@ class SettlementFlowIntegrationTest {
         }
         @Bean com.sharecampus.settlement.feign.PaymentReconciliationClient payment() { return mock(com.sharecampus.settlement.feign.PaymentReconciliationClient.class); }
         @Bean PayoutChannel payout() { return mock(PayoutChannel.class); }
+        @Bean com.sharecampus.settlement.feign.CompletedOrderClient orders() { return mock(com.sharecampus.settlement.feign.CompletedOrderClient.class); }
     }
     @Autowired SettlementService service;
     @Autowired JdbcTemplate jdbc;
@@ -73,7 +74,8 @@ class SettlementFlowIntegrationTest {
         }
         new ResourceDatabasePopulator(new ClassPathResource("flow-schema.sql")).execute(jdbc.getDataSource());
         identity(7L, 3L, "STUDENT");
-        reset(payout, payment);
+        reset(payout, payment, orders);
+        when(orders.completed(anyLong())).thenReturn(Result.success(List.of()));
     }
     @AfterEach void cleanup() { UserContext.clear(); }
     private static void identity(Long userId, Long tenantId, String type) {
@@ -146,6 +148,29 @@ class SettlementFlowIntegrationTest {
 
     @Autowired ReconciliationService reconciliation;
     @Autowired com.sharecampus.settlement.feign.PaymentReconciliationClient payment;
+    @Autowired com.sharecampus.settlement.feign.CompletedOrderClient orders;
+
+    @Test void missingSettlementIsRepairedOnlyWithMatchingPaymentAndCreditsOnce() {
+        var completed = new com.sharecampus.settlement.feign.CompletedOrderClient.CompletedOrder(8L, "MISSING", 7L, new BigDecimal("10"), 1L);
+        when(orders.completed(0)).thenReturn(Result.success(List.of(completed)));
+        when(payment.evidence("MISSING")).thenReturn(Result.success(Map.of("status", "PAY_SUCCESS", "channelStatus", "SUCCESS", "amount", "9")));
+        reconciliation.checkCurrentTenant();
+        assertEquals("OPEN", reconciliation.issues().get(0).get("status"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM settlement_order", Integer.class));
+        when(payment.evidence("MISSING")).thenReturn(Result.success(Map.of("status", "PAY_SUCCESS", "channelStatus", "SUCCESS", "amount", "10")));
+        reconciliation.checkCurrentTenant();
+        reconciliation.checkCurrentTenant();
+        assertEquals("RESOLVED", reconciliation.issues().get(0).get("status"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM settlement_order", Integer.class));
+        assertEquals(0, new BigDecimal("8.50").compareTo(service.myWallet(7L).getPendingAmount()));
+    }
+
+    @Test void scheduledScanIncludesTenantsWithoutAnySettlementAndRestoresContext() {
+        when(orders.tenants()).thenReturn(Result.success(List.of(4L)));
+        reconciliation.reconciliationCheck();
+        assertEquals(3L, AccessGuard.tenantId());
+        verify(orders).completed(0);
+    }
     @Test void reconciliationPersistsDifferencesAndResolvesAfterCorrection() {
         service.createSettlement(1L,"ORD-1",7L,new BigDecimal("10.00"),1L);
         when(payment.evidence("ORD-1")).thenReturn(Result.success(Map.of("status","PAY_SUCCESS","channelStatus","SUCCESS","amount","9.00")));

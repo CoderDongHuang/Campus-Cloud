@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
+import AftercarePanel from '@shared/components/AftercarePanel.vue'
 const route = useRoute()
 const router = useRouter()
 const order = ref<any>({})
@@ -90,6 +91,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <template v-else><van-cell :title="`评分 ${review.rating}`" :label="review.content" :value="review.status === 'APPROVED' ? '已发布' : '待审核'" /><van-field v-if="review.status === 'PENDING'" label="评价图片"><template #input><input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="upload" /></template></van-field></template>
     </van-cell-group>
     <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="item.createTime" /></van-cell-group>
+    <AftercarePanel v-if="order.status === 'COMPLETED'" :order-no="order.orderNo" :completed="true" />
   </div>
 </template>
 <style scoped>.page { padding-bottom: 40px; }.actions { display:flex; flex-wrap:wrap; gap:8px; padding:16px; }</style>

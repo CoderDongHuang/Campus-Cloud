@@ -9,9 +9,11 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnClass(RequestInterceptor.class)
 public class FeignIdentityConfiguration {
     @Bean
-    public RequestInterceptor serviceIdentityInterceptor() {
+    public RequestInterceptor serviceIdentityInterceptor(
+            @org.springframework.beans.factory.annotation.Value("${campus.gateway.shared-key:${CAMPUS_GATEWAY_SHARED_KEY:campus-cloud-gateway-2026}}") String gatewayKey) {
         return template -> {
-            template.header("X-Gateway-Key", "campus-cloud-gateway-2026");
+            template.removeHeader("X-Gateway-Key");
+            template.header("X-Gateway-Key", gatewayKey);
             UserContext context = UserContext.get();
             if (context != null) {
                 if (context.getUserId() != null) template.header("X-User-Id", context.getUserId().toString());

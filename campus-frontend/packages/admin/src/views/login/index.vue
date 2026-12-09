@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from '@shared/utils/request'
+import { appUrl } from '@shared/utils/navigation'
 
 const router = useRouter()
 const mode = ref<'signin' | 'signup'>('signin')
@@ -63,8 +64,7 @@ async function login() {
     localStorage.setItem('nickname', d.nickname || '')
     const ut = d.userType || 'STUDENT'
     if (ut === 'STUDENT' || ut === 'WORKER') {
-      const target = new URL(ut === 'STUDENT' ? '/student' : '/worker', window.location.href)
-      target.port = '3001'
+      const target = appUrl('h5', ut === 'STUDENT' ? '/student' : '/worker')
       target.hash = 'session=' + encodeURIComponent(JSON.stringify(d))
       window.location.assign(target.toString())
     } else { loading.value = false; setTimeout(() => router.push('/dashboard'), 300) }

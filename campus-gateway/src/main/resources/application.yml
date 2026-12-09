@@ -75,7 +75,7 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOriginPatterns: "http://localhost:3000,http://localhost:5173"
+            allowedOriginPatterns: "${CAMPUS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001,http://localhost:5173}"
             allowedMethods: "GET,POST,PUT,DELETE,OPTIONS"
             allowedHeaders: "*"
             allowCredentials: true

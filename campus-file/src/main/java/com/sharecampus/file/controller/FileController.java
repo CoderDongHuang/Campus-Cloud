@@ -29,7 +29,24 @@ public class FileController {
 
     /** 获取前端直传预签名URL */
     @PostMapping("/sts-token")
-    public Result<String> stsToken(@RequestParam String objectName) throws Exception {
-        return Result.success(fileService.presignedUploadUrl(objectName));
+    public Result<java.util.Map<String, Object>> stsToken(@RequestParam String objectName, @RequestParam long size) throws Exception {
+        return Result.success(fileService.uploadPolicy(objectName, size));
+    }
+
+    @PutMapping("/{objectName}/confirm")
+    public Result<Void> confirm(@PathVariable String objectName) throws Exception {
+        fileService.confirmUpload(objectName);
+        return Result.success();
+    }
+
+    @DeleteMapping("/{objectName}")
+    public Result<Void> delete(@PathVariable String objectName) throws Exception {
+        fileService.delete(objectName);
+        return Result.success();
+    }
+
+    @GetMapping("/internal/usage")
+    public Result<java.util.Map<String, Object>> usage(@RequestParam Long tenantId) throws Exception {
+        return Result.success(fileService.usage(tenantId));
     }
 }

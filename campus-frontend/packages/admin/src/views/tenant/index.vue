@@ -4,8 +4,27 @@ import http from '@shared/utils/request'
 import { ElMessage, ElMessageBox } from 'element-plus'
 const tenants = ref<any[]>([])
 const packages = ref<any[]>([])
+const usage = ref<any | null>(null)
+const usageError = ref('')
+const usageTenantId = ref('')
 async function load() {
-  try { const [t,p] = await Promise.all([http.get('/api/v1/tenant/admin/list'), http.get('/api/v1/tenant/packages')]); tenants.value = t.data.data || []; packages.value = p.data.data || [] } catch {}
+  try {
+    const [t,p] = await Promise.all([http.get('/api/v1/tenant/admin/list'), http.get('/api/v1/tenant/packages')])
+    tenants.value = t.data.data || []
+    packages.value = p.data.data || []
+    if (!usageTenantId.value && tenants.value.length) usageTenantId.value = String(tenants.value[0].id)
+  } catch {}
+}
+async function loadUsage() {
+  if (!usageTenantId.value) return
+  usageError.value = ''
+  usage.value = null
+  try {
+    const response = await http.get('/api/v1/tenant/usage', { params: { tenantId: usageTenantId.value } })
+    usage.value = response.data.data
+  } catch (error: any) {
+    usageError.value = error.message || '用量加载失败'
+  }
 }
 const statusNames: Record<number, string> = { 0: '待审', 1: '正式', 2: '试用', 3: '欠费', 4: '关闭' }
 async function audit(id: string, approved: boolean) {
@@ -25,10 +44,24 @@ async function renew(row: any) {
     await load()
   } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
 }
-onMounted(load)
+onMounted(async () => { await load(); await loadUsage() })
 </script>
 <template>
   <div><div class="ph"><h2>租户管理</h2></div>
+    <el-card class="usage-card" header="当前学校用量">
+      <el-select v-model="usageTenantId" placeholder="选择学校" @change="loadUsage">
+        <el-option v-for="tenant in tenants" :key="tenant.id" :label="tenant.name" :value="String(tenant.id)" />
+      </el-select>
+      <div v-if="usage" class="usage-row">
+        <span>今日订单 {{usage.todayOrders}}</span>
+        <span>已存储 {{(usage.usedBytes / 1048576).toFixed(2)}} MB</span>
+        <span>上传预占 {{(usage.reservedBytes / 1048576).toFixed(2)}} MB</span>
+        <span>文件 {{usage.objectCount}} 个</span>
+        <el-button size="small" @click="loadUsage">刷新</el-button>
+      </div>
+      <el-alert v-else-if="usageError" :title="usageError" type="error" show-icon />
+      <span v-else>正在加载用量</span>
+    </el-card>
     <el-row :gutter="20">
       <el-col :span="16">
         <el-card header="学校列表">
@@ -67,4 +100,4 @@ onMounted(load)
     </el-row>
   </div>
 </template>
-<style scoped>.ph{margin-bottom:20px}.ph h2{margin:0;font-size:20px}.pkg-item{margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid #f0f0f0}.pkg-detail{font-size:12px;color:#bbb;margin-top:4px}</style>
+<style scoped>.ph{margin-bottom:20px}.ph h2{margin:0;font-size:20px}.usage-card{margin-bottom:20px}.usage-row{display:flex;align-items:center;gap:24px;flex-wrap:wrap}.pkg-item{margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid #f0f0f0}.pkg-detail{font-size:12px;color:#bbb;margin-top:4px}</style>
