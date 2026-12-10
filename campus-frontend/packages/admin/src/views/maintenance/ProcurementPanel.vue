@@ -6,6 +6,7 @@ import SupplierReconciliationPanel from './SupplierReconciliationPanel.vue'
 import SupplierPerformancePanel from './SupplierPerformancePanel.vue'
 import ProcurementQuotePanel from './ProcurementQuotePanel.vue'
 import PurchaseReceiptPanel from './PurchaseReceiptPanel.vue'
+import PaymentControlsPanel from './PaymentControlsPanel.vue'
 
 interface PurchaseLine {
   materialId: string
@@ -35,8 +36,10 @@ const purchaseForm = ref<{ supplierId: string; contractId: string; note: string;
 })
 const contractForm = ref({ supplierId: '', contractNo: '', title: '', startsOn: '', endsOn: '', paymentDays: 0, terms: '', status: 'ACTIVE' })
 const pendingPurchases = new Map<string, string>()
-const paymentForm = ref({ amount: '', paymentReference: '', note: '' })
+const paymentForm = ref({ amount: '', note: '' })
 const pendingPayments = new Map<string, string>()
+const reversalPaymentId = ref<string>()
+const reversalForm = ref({ amount: '', returnReference: '', reason: '' })
 const purchaseStatuses: Record<string, string> = { OPEN: '待入库', PARTIAL: '分批验收中', RECEIVED: '已入库', CANCELLED: '已取消' }
 const paymentStatuses: Record<string, string> = { UNPAID: '待付款', PARTIAL: '部分付款', PAID: '已付清' }
 
@@ -174,23 +177,43 @@ async function receive(row: any) {
 
 async function recordPayment() {
   if (busy.value || !detail.value) return
-  const { amount, paymentReference, note } = paymentForm.value
-  if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0
-      || !paymentReference.trim()) return ElMessage.error('请填写正数付款金额和付款凭证号，金额最多两位小数')
+  const { amount, note } = paymentForm.value
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) return ElMessage.error('请填写正数付款金额，金额最多两位小数')
   busy.value = true
   const purchaseId = detail.value.purchase.id
-  const payload = { amount, paymentReference: paymentReference.trim(), note }
+  const payload = { amount, note }
   const retryKey = JSON.stringify({ purchaseId, ...payload })
   const requestId = pendingPayments.get(retryKey) || crypto.randomUUID()
   pendingPayments.set(retryKey, requestId)
   try {
-    await http.post(`/api/v1/order/maintenance/admin/purchases/${purchaseId}/payments`, { ...payload, requestId })
+    await http.post(`/api/v1/order/maintenance/admin/purchases/${purchaseId}/payment-applications`, { ...payload, requestId })
     pendingPayments.delete(retryKey)
-    paymentForm.value = { amount: '', paymentReference: '', note: '' }
-    ElMessage.success('付款已登记')
+    paymentForm.value = { amount: '', note: '' }
+    ElMessage.success('付款申请已提交，等待其他管理员审批')
+    window.dispatchEvent(new Event('procurement-payment-updated'))
     await showDetail(purchaseId)
     await load()
   } catch (error: any) { ElMessage.error(error.message || '付款登记失败') }
+  finally { busy.value = false }
+}
+
+async function requestReversal() {
+  if (!reversalPaymentId.value || busy.value) return
+  const { amount, returnReference, reason } = reversalForm.value
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0 || !returnReference.trim() || !reason.trim())
+    return ElMessage.error('请填写冲正金额、供应商退回凭证和原因')
+  busy.value = true
+  try {
+    const requestId = crypto.randomUUID()
+    await http.post(`/api/v1/order/maintenance/admin/payments/${reversalPaymentId.value}/reversals`, {
+      requestId, amount, returnReference: returnReference.trim(), reason: reason.trim(),
+    })
+    reversalPaymentId.value = undefined
+    reversalForm.value = { amount: '', returnReference: '', reason: '' }
+    ElMessage.success('冲正申请已提交，等待其他管理员审批')
+    window.dispatchEvent(new Event('procurement-payment-updated'))
+    await showDetail(detail.value.purchase.id)
+  } catch (error: any) { ElMessage.error(error.message || '冲正申请失败') }
   finally { busy.value = false }
 }
 
@@ -209,6 +232,7 @@ onMounted(refresh)
 </script>
 
 <template>
+  <PaymentControlsPanel @updated="detail && showDetail(detail.purchase.id)" />
   <el-card header="材料供应商" class="section">
     <el-form :model="supplierForm" label-width="90px" class="supplier-form">
       <el-form-item label="供应商编号"><el-input v-model="supplierForm.supplierCode" maxlength="64" /></el-form-item>
@@ -313,7 +337,7 @@ onMounted(refresh)
     :supplier-id="reconciliationSupplierId" @close="reconciliationSupplierId = undefined" @open-purchase="showDetail" />
   <SupplierPerformancePanel v-if="performanceSupplierId" :key="performanceSupplierId"
     :supplier-id="performanceSupplierId" @close="performanceSupplierId = undefined" />
-  <el-dialog :model-value="detail !== null" title="采购详情" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="detail = null; paymentForm = { amount: '', paymentReference: '', note: '' }">
+  <el-dialog :model-value="detail !== null" title="采购详情" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="detail = null; paymentForm = { amount: '', note: '' }">
     <template v-if="detail">
       <p>{{ detail.purchase.purchaseNo }} · {{ detail.purchase.supplierName }} · {{ purchaseStatuses[detail.purchase.status] }} · ¥{{ detail.purchase.totalAmount }}</p>
       <p v-if="detail.purchase.note">{{ detail.purchase.note }}</p>
@@ -337,19 +361,34 @@ onMounted(refresh)
       <template v-if="detail.purchase.status === 'RECEIVED'">
         <p>付款状态 {{ paymentStatuses[detail.purchase.paymentStatus] }} · 已付 ¥{{ detail.purchase.paidAmount }} · 待付 ¥{{ detail.remainingAmount }}</p>
         <el-table :data="detail.payments" aria-label="采购付款流水">
-          <el-table-column prop="paymentReference" label="付款凭证号" />
+          <el-table-column prop="channelTradeNo" label="渠道交易号" />
           <el-table-column prop="amount" label="付款金额（元）" />
           <el-table-column prop="recorderId" label="登记人" />
           <el-table-column prop="createTime" label="登记时间" />
           <el-table-column prop="note" label="备注" />
+          <el-table-column label="冲正"><template #default="{ row }"><el-button link type="warning" @click="reversalPaymentId = row.id">申请冲正</el-button></template></el-table-column>
         </el-table>
-        <el-form v-if="detail.purchase.paymentStatus !== 'PAID'" :model="paymentForm" label-width="110px" class="section">
-          <p>请核对实际付款凭证后登记线下已完成的付款。</p>
-          <el-form-item label="本次付款金额"><el-input v-model="paymentForm.amount" inputmode="decimal" :disabled="busy" /></el-form-item>
-          <el-form-item label="付款凭证号"><el-input v-model="paymentForm.paymentReference" maxlength="100" :disabled="busy" /></el-form-item>
-          <el-form-item label="付款备注"><el-input v-model="paymentForm.note" maxlength="500" :disabled="busy" /></el-form-item>
-          <el-form-item><el-button type="primary" :disabled="busy" @click="recordPayment">登记已付款</el-button></el-form-item>
+        <el-form v-if="reversalPaymentId" :model="reversalForm" label-width="120px" class="section">
+          <p>填写供应商已退回款项的凭证，批准后冲减采购单已付金额。</p>
+          <el-form-item label="冲正金额"><el-input v-model="reversalForm.amount" inputmode="decimal" :disabled="busy" /></el-form-item>
+          <el-form-item label="退回凭证号"><el-input v-model="reversalForm.returnReference" maxlength="100" :disabled="busy" /></el-form-item>
+          <el-form-item label="冲正原因"><el-input v-model="reversalForm.reason" maxlength="500" :disabled="busy" /></el-form-item>
+          <el-form-item><el-button type="warning" :disabled="busy" @click="requestReversal">提交冲正申请</el-button></el-form-item>
         </el-form>
+        <el-form v-if="detail.purchase.paymentStatus !== 'PAID'" :model="paymentForm" label-width="110px" class="section">
+          <p>付款申请经其他管理员审批后，由渠道打款流程执行。</p>
+          <el-form-item label="本次付款金额"><el-input v-model="paymentForm.amount" inputmode="decimal" :disabled="busy" /></el-form-item>
+          <el-form-item label="付款备注"><el-input v-model="paymentForm.note" maxlength="500" :disabled="busy" /></el-form-item>
+          <el-form-item><el-button type="primary" :disabled="busy" @click="recordPayment">提交付款申请</el-button></el-form-item>
+        </el-form>
+        <el-table :data="detail.paymentApplications || []" aria-label="采购付款审批记录">
+          <el-table-column prop="amount" label="申请金额（元）" /><el-table-column prop="status" label="状态" />
+          <el-table-column prop="reviewerId" label="审批人" /><el-table-column prop="channelTradeNo" label="渠道交易号" />
+        </el-table>
+        <el-table :data="detail.paymentReversals || []" aria-label="采购付款冲正记录" class="section">
+          <el-table-column prop="paymentId" label="付款流水" /><el-table-column prop="amount" label="冲正金额" />
+          <el-table-column prop="returnReference" label="供应商退回凭证" /><el-table-column prop="status" label="状态" />
+        </el-table>
       </template>
     </template>
   </el-dialog>

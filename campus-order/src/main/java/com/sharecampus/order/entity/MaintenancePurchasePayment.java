@@ -17,4 +17,7 @@ public class MaintenancePurchasePayment extends BaseEntity {
     private String paymentReference;
     private String note;
     private Long recorderId;
+    private Long applicationId;
+    private String channel;
+    private String channelTradeNo;
 }

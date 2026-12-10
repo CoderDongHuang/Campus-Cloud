@@ -104,6 +104,75 @@ public class MaintenanceProcurementController {
         return Result.success(service.recordPayment(id, request));
     }
 
+    @PostMapping("/purchases/{id}/payment-applications")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentApplication> applyPayment(@PathVariable Long id, @RequestBody PaymentApplicationInput request) {
+        return Result.success(service.submitPaymentApplication(id, request));
+    }
+
+    @GetMapping("/payment-applications")
+    public Result<Page<com.sharecampus.order.entity.MaintenancePaymentApplication>> paymentApplications(
+            @RequestParam(required = false) String status, @RequestParam(defaultValue = "1") int page) {
+        return Result.success(service.paymentApplications(status, page));
+    }
+
+    @PutMapping("/payment-applications/{id}/decision")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentApplication> decidePaymentApplication(
+            @PathVariable Long id, @RequestBody PaymentDecisionInput request) {
+        return Result.success(service.decidePaymentApplication(id, request));
+    }
+
+    @PostMapping("/payment-applications/{id}/payout")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentApplication> payApplication(@PathVariable Long id) {
+        return Result.success(service.payApprovedApplication(id));
+    }
+
+    @PostMapping("/payments/{id}/reversals")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentReversal> requestReversal(
+            @PathVariable Long id, @RequestBody PaymentReversalInput request) {
+        return Result.success(service.requestPaymentReversal(id, request));
+    }
+
+    @GetMapping("/payment-reversals")
+    public Result<Page<com.sharecampus.order.entity.MaintenancePaymentReversal>> paymentReversals(
+            @RequestParam(required = false) String status, @RequestParam(defaultValue = "1") int page) {
+        return Result.success(service.paymentReversals(status, page));
+    }
+
+    @PutMapping("/payment-reversals/{id}/decision")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentReversal> decidePaymentReversal(
+            @PathVariable Long id, @RequestBody PaymentReversalDecisionInput request) {
+        return Result.success(service.decidePaymentReversal(id, request));
+    }
+
+    @GetMapping("/payment-reminders")
+    public Result<List<com.sharecampus.order.entity.MaintenancePaymentReminder>> paymentReminders(
+            @RequestParam(defaultValue = "true") boolean openOnly) {
+        return Result.success(service.paymentReminders(openOnly));
+    }
+
+    @PutMapping("/payment-reminders/{id}/acknowledge")
+    public Result<com.sharecampus.order.entity.MaintenancePaymentReminder> acknowledgeReminder(@PathVariable Long id) {
+        return Result.success(service.acknowledgePaymentReminder(id));
+    }
+
+    @PostMapping("/suppliers/{id}/statements")
+    public Result<StatementDetail> archiveStatement(@PathVariable Long id, @RequestBody StatementPeriodRequest request) {
+        return Result.success(service.archiveSupplierStatement(id, request.period()));
+    }
+
+    @GetMapping("/suppliers/{id}/statements")
+    public Result<Page<com.sharecampus.order.entity.MaintenanceSupplierStatement>> supplierStatements(
+            @PathVariable Long id, @RequestParam(defaultValue = "1") int page) {
+        return Result.success(service.supplierStatements(id, page));
+    }
+
+    @GetMapping("/statements/{id}")
+    public Result<StatementDetail> statementDetail(@PathVariable Long id) {
+        return Result.success(service.statementDetail(id));
+    }
+
+    record StatementPeriodRequest(String period) {}
+
     @PutMapping("/purchases/{id}/receive")
     public Result<MaintenancePurchase> receive(@PathVariable Long id) { return Result.success(service.receive(id)); }
 

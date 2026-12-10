@@ -12,6 +12,9 @@ import org.apache.ibatis.annotations.Select;
 import java.time.LocalDate;
 
 public interface MaintenancePurchaseMapper extends BaseMapper<MaintenancePurchase> {
+    @com.baomidou.mybatisplus.annotation.InterceptorIgnore(tenantLine = "true")
+    @org.apache.ibatis.annotations.Select("SELECT p.* FROM maintenance_purchase p WHERE p.is_deleted=0 AND p.status='RECEIVED' AND p.payment_due_on < #{today} AND p.paid_amount < p.total_amount AND NOT EXISTS (SELECT 1 FROM maintenance_payment_reminder r WHERE r.tenant_id=p.tenant_id AND r.purchase_id=p.id AND r.reminder_date=#{today} AND r.is_deleted=0) ORDER BY p.id LIMIT 500")
+    java.util.List<MaintenancePurchase> overduePaymentsAcrossTenants(@org.apache.ibatis.annotations.Param("today") java.time.LocalDate today);
     @Select("""
             SELECT COUNT(*) AS purchase_count,
                 COALESCE(SUM(CASE WHEN p.status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open_count,
@@ -39,14 +42,21 @@ public interface MaintenancePurchaseMapper extends BaseMapper<MaintenancePurchas
     SupplierPerformanceSummary performance(@Param("tenantId") long tenantId, @Param("supplierId") Long supplierId,
                                              @Param("today") LocalDate today);
 
-    // 流水先按采购单聚合，避免多次付款放大采购金额。连接双方均约束租户和逻辑删除。
+    // 按采购单计算付款净额，已批准冲正从原付款流水中扣除。
     String RECONCILIATION_FROM = """
             FROM maintenance_purchase p
             LEFT JOIN (
-                SELECT tenant_id, purchase_id, SUM(amount) AS ledger_amount
-                FROM maintenance_purchase_payment
-                WHERE tenant_id = #{tenantId} AND is_deleted = 0
-                GROUP BY tenant_id, purchase_id
+                SELECT payment.tenant_id, payment.purchase_id,
+                    SUM(payment.amount - COALESCE(reversal.reversed_amount, 0)) AS ledger_amount
+                FROM maintenance_purchase_payment payment
+                LEFT JOIN (
+                    SELECT tenant_id, payment_id, SUM(amount) AS reversed_amount
+                    FROM maintenance_payment_reversal
+                    WHERE tenant_id = #{tenantId} AND status = 'APPROVED' AND is_deleted = 0
+                    GROUP BY tenant_id, payment_id
+                ) reversal ON reversal.payment_id = payment.id AND reversal.tenant_id = payment.tenant_id
+                WHERE payment.tenant_id = #{tenantId} AND payment.is_deleted = 0
+                GROUP BY payment.tenant_id, payment.purchase_id
             ) ledger ON ledger.purchase_id = p.id AND ledger.tenant_id = p.tenant_id
             WHERE p.tenant_id = #{tenantId} AND p.supplier_id = #{supplierId}
                 AND p.status = 'RECEIVED' AND p.is_deleted = 0

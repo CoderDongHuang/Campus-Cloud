@@ -35,7 +35,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MaintenancePaymentReminderJob.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -67,6 +67,7 @@ class OrderFlowIntegrationTest {
         @Bean com.sharecampus.order.OrderIdGenerator ids() { return mock(com.sharecampus.order.OrderIdGenerator.class); }
         @Bean org.springframework.data.redis.core.StringRedisTemplate redis() { return mock(org.springframework.data.redis.core.StringRedisTemplate.class); }
         @Bean com.sharecampus.common.mq.MqSender sender() { return mock(com.sharecampus.common.mq.MqSender.class); }
+        @Bean SupplierPayoutChannel payoutChannel() { return new MockSupplierPayoutChannel(); }
     }
     @Autowired OrderService service;
     @Autowired AftercareService aftercare;
@@ -928,163 +929,92 @@ class OrderFlowIntegrationTest {
         assertEquals(1, procurement.performance(fixture.supplierId()).summary().getPurchaseCount());
     }
 
-    @Test void procurementPaymentsAccumulateAndRetryAfterFullPaymentWithoutDuplicating() throws Exception {
+    @Test void procurementPaymentApprovalPayoutAndLegacyEndpointGuard() {
         var fixture = preparePurchase();
         procurement.receive(fixture.purchaseId());
-        assertEquals("UNPAID", procurement.detail(fixture.purchaseId()).purchase().getPaymentStatus());
-        var first = new MaintenanceProcurementService.PaymentInput("payment-request-0001", new BigDecimal("10.00"), "BANK-001", "首款");
-        var payment = procurement.recordPayment(fixture.purchaseId(), first);
-        assertEquals(payment.getId(), procurement.recordPayment(fixture.purchaseId(), first).getId());
-        var partial = procurement.detail(fixture.purchaseId());
-        assertEquals("PARTIAL", partial.purchase().getPaymentStatus());
-        assertEquals(new BigDecimal("10.00"), partial.purchase().getPaidAmount());
-        assertEquals(new BigDecimal("13.50"), partial.remainingAmount());
-        assertEquals(1, partial.payments().size());
-        var second = new MaintenanceProcurementService.PaymentInput("payment-request-0002", new BigDecimal("13.50"), "BANK-002", "尾款");
-        procurement.recordPayment(fixture.purchaseId(), second);
-        assertEquals(payment.getId(), procurement.recordPayment(fixture.purchaseId(), first).getId());
-        var paid = procurement.detail(fixture.purchaseId());
-        assertEquals("PAID", paid.purchase().getPaymentStatus());
-        assertEquals(new BigDecimal("0.00"), paid.remainingAmount());
-        assertEquals(2, paid.payments().size());
-        assertEquals(10L, paid.payments().get(0).getRecorderId());
-        assertNotNull(paid.payments().get(0).getCreateTime());
-        var json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().valueToTree(paid);
-        assertEquals("PAID", json.path("purchase").path("paymentStatus").asText());
-        assertEquals("PAID", procurement.purchases("RECEIVED", 1).getRecords().get(0).getPaymentStatus());
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput("payment-request-0003", BigDecimal.ONE, "BANK-003", null)));
-        assertEquals(2, procurement.detail(fixture.purchaseId()).payments().size());
-    }
-
-    @Test void procurementPaymentRejectsInvalidAmountsReferencesAndChangedRetries() {
-        var fixture = preparePurchase();
-        procurement.receive(fixture.purchaseId());
-        for (BigDecimal amount : Arrays.asList(null, BigDecimal.ZERO, new BigDecimal("-1"),
-                new BigDecimal("1.001"), new BigDecimal("23.51"), new BigDecimal("99999999999999999999"))) {
-            assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                    new MaintenanceProcurementService.PaymentInput("payment-invalid-amount", amount, "INVALID", null)));
-        }
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), null));
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput("short", BigDecimal.ONE, "BANK", null)));
-        for (String reference : Arrays.asList(null, " ", "x".repeat(101))) {
-            assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                    new MaintenanceProcurementService.PaymentInput("payment-invalid-reference", BigDecimal.ONE, reference, null)));
-        }
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput("payment-invalid-note", BigDecimal.ONE, "BANK", "x".repeat(501))));
-        var first = new MaintenanceProcurementService.PaymentInput("payment-request-0001", BigDecimal.ONE, " BANK-001 ", null);
-        procurement.recordPayment(fixture.purchaseId(), first);
-        assertEquals("BANK-001", procurement.detail(fixture.purchaseId()).payments().get(0).getPaymentReference());
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.TEN, "BANK-001", null)));
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.ONE, "BANK-002", null)));
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.ONE, "BANK-001", "修改备注")));
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
-                new MaintenanceProcurementService.PaymentInput("payment-request-0002", BigDecimal.ONE, "BANK-001", null)));
+        var request = new MaintenanceProcurementService.PaymentApplicationInput(
+                "payment-approval-request-01", new BigDecimal("10.00"), "首款");
+        var application = procurement.submitPaymentApplication(fixture.purchaseId(), request);
+        Long applicationId = application.getId();
+        assertEquals("PENDING_APPROVAL", application.getStatus());
+        assertEquals(applicationId, procurement.submitPaymentApplication(fixture.purchaseId(), request).getId());
+        assertThrows(BizException.class, () -> procurement.submitPaymentApplication(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentApplicationInput("payment-approval-request-02",
+                        new BigDecimal("14.00"), "超出余额")));
+        assertThrows(BizException.class, () -> procurement.submitPaymentApplication(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentApplicationInput(request.requestId(),
+                        new BigDecimal("10.00"), "变更备注")));
+        identity(10L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.decidePaymentApplication(applicationId,
+                new MaintenanceProcurementService.PaymentDecisionInput(true, "自审")));
         identity(11L, 3L, "ADMIN");
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), first));
-        assertEquals(new BigDecimal("1.00"), procurement.detail(fixture.purchaseId()).purchase().getPaidAmount());
-        assertEquals(1, procurement.detail(fixture.purchaseId()).payments().size());
-    }
-
-    @Test void procurementPaymentRequiresReceiptAdminAndSameTenant() {
-        var fixture = preparePurchase();
-        var payment = new MaintenanceProcurementService.PaymentInput("payment-request-0001", BigDecimal.ONE, "BANK-001", null);
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), payment));
-        assertNull(procurement.detail(fixture.purchaseId()).purchase().getPaymentStatus());
-        procurement.cancel(fixture.purchaseId(), "取消备货");
-        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), payment));
-        var purchase = procurement.create(new MaintenanceProcurementService.PurchaseInput(
-                "purchase-payment-received", fixture.supplierId(), null, fixture.input().lines()));
-        procurement.receive(purchase.getId());
-        procurement.recordPayment(purchase.getId(), payment);
-        for (String role : List.of("STUDENT", "WORKER")) {
-            identity(10L, 3L, role);
-            assertThrows(BizException.class, () -> procurement.recordPayment(purchase.getId(), payment));
-            assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
-        }
-        identity(10L, 4L, "ADMIN");
-        assertThrows(BizException.class, () -> procurement.recordPayment(purchase.getId(), payment));
-        assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
-        assertTrue(procurement.purchases(null, 1).getRecords().isEmpty());
-        identity(10L, 3L, "ADMIN");
-        assertEquals(1, procurement.detail(purchase.getId()).payments().size());
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void procurementConcurrentPaymentsSerializeRetriesAndPreventOverpayment(boolean sameRequest) throws Exception {
-        var fixture = preparePurchase();
-        procurement.receive(fixture.purchaseId());
-        var first = new MaintenanceProcurementService.PaymentInput("payment-concurrent-0001", new BigDecimal("15.00"), "BANK-001", null);
-        var second = sameRequest ? first : new MaintenanceProcurementService.PaymentInput(
-                "payment-concurrent-0002", new BigDecimal("15.00"), "BANK-002", null);
-        var start = new CountDownLatch(1);
-        var executor = Executors.newFixedThreadPool(2);
-        try {
-            var firstResult = executor.submit(() -> paymentAtSameTime(start, fixture.purchaseId(), first));
-            var secondResult = executor.submit(() -> paymentAtSameTime(start, fixture.purchaseId(), second));
-            start.countDown();
-            int successes = (firstResult.get(15, TimeUnit.SECONDS) ? 1 : 0) + (secondResult.get(15, TimeUnit.SECONDS) ? 1 : 0);
-            assertEquals(sameRequest ? 2 : 1, successes);
-        } finally { executor.shutdownNow(); }
-        var detail = procurement.detail(fixture.purchaseId());
-        assertEquals(new BigDecimal("15.00"), detail.purchase().getPaidAmount());
-        assertEquals(new BigDecimal("8.50"), detail.remainingAmount());
-        assertEquals(1, detail.payments().size());
-    }
-
-    private boolean paymentAtSameTime(CountDownLatch start, Long purchaseId,
-                                      MaintenanceProcurementService.PaymentInput input) throws InterruptedException {
-        identity(10L, 3L, "ADMIN");
-        try {
-            start.await();
-            procurement.recordPayment(purchaseId, input);
-            return true;
-        } catch (BizException rejected) {
-            return false;
-        } finally { UserContext.clear(); }
-    }
-
-    @Test void procurementPaymentRollbackRestoresLedgerAndBalanceAndAllowsRetry() {
-        var fixture = preparePurchase();
-        procurement.receive(fixture.purchaseId());
-        var payment = new MaintenanceProcurementService.PaymentInput("payment-rollback-0001", BigDecimal.TEN, "BANK-001", null);
-        var transaction = new org.springframework.transaction.support.TransactionTemplate(
-                new DataSourceTransactionManager(jdbc.getDataSource()));
-        transaction.executeWithoutResult(status -> {
-            procurement.recordPayment(fixture.purchaseId(), payment);
-            status.setRollbackOnly();
-        });
-        var rolledBack = procurement.detail(fixture.purchaseId());
-        assertEquals(new BigDecimal("0.00"), rolledBack.purchase().getPaidAmount());
-        assertTrue(rolledBack.payments().isEmpty());
-        procurement.recordPayment(fixture.purchaseId(), payment);
-        assertEquals(1, procurement.detail(fixture.purchaseId()).payments().size());
+        application = procurement.decidePaymentApplication(application.getId(),
+                new MaintenanceProcurementService.PaymentDecisionInput(true, "核对通过"));
+        assertEquals("APPROVED", application.getStatus());
+        application = procurement.payApprovedApplication(application.getId());
+        assertEquals(application.getId(), procurement.payApprovedApplication(application.getId()).getId());
+        assertEquals("PAID", application.getStatus());
+        assertEquals("mock", application.getChannel());
+        assertEquals("MOCK-PAYOUT-payment-approval-request-01", application.getChannelTradeNo());
         assertEquals(new BigDecimal("10.00"), procurement.detail(fixture.purchaseId()).purchase().getPaidAmount());
+        assertEquals(1, procurement.detail(fixture.purchaseId()).payments().size());
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput("legacy-payment-request-01", BigDecimal.ONE, "BANK", null)));
     }
 
-    @Test void procurementLegacyAndZeroCostPurchasesHaveConsistentPaymentStatus() {
+    private void payThroughApproval(Long purchaseId, String requestId, BigDecimal amount) {
+        identity(10L, 3L, "ADMIN");
+        var application = procurement.submitPaymentApplication(purchaseId,
+                new MaintenanceProcurementService.PaymentApplicationInput(requestId, amount, null));
+        identity(11L, 3L, "ADMIN");
+        procurement.decidePaymentApplication(application.getId(), new MaintenanceProcurementService.PaymentDecisionInput(true, null));
+        procurement.payApprovedApplication(application.getId());
+        identity(10L, 3L, "ADMIN");
+    }
+
+    @Test void procurementReversalReminderAndArchivedStatementKeepPaymentHistory() {
         var fixture = preparePurchase();
-        // 模拟迁移后历史已入库采购单，累计付款使用数据库默认值。
-        jdbc.update("INSERT INTO maintenance_purchase (id,tenant_id,request_id,purchase_no,creator_id,supplier_id,supplier_code,supplier_name,status,total_amount) "
-                + "VALUES (900,3,'legacy-payment-request','PO900',10,?,'LEGACY','历史供应商','RECEIVED',23.50)", fixture.supplierId());
-        var legacy = procurement.detail(900L);
-        assertEquals("UNPAID", legacy.purchase().getPaymentStatus());
-        assertEquals(new BigDecimal("23.50"), legacy.remainingAmount());
-        assertTrue(legacy.payments().isEmpty());
-        procurement.recordPayment(900L, new MaintenanceProcurementService.PaymentInput(
-                "payment-legacy-0001", new BigDecimal("23.50"), "LEGACY-001", null));
-        assertEquals("PAID", procurement.detail(900L).purchase().getPaymentStatus());
-        var free = procurement.create(new MaintenanceProcurementService.PurchaseInput("purchase-zero-cost", fixture.supplierId(),
-                null, List.of(new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 1, BigDecimal.ZERO))));
-        procurement.receive(free.getId());
-        assertEquals("PAID", procurement.detail(free.getId()).purchase().getPaymentStatus());
-        assertTrue(procurement.detail(free.getId()).payments().isEmpty());
+        procurement.receive(fixture.purchaseId());
+        payThroughApproval(fixture.purchaseId(), "payment-history-request-01", new BigDecimal("10.00"));
+        var payment = procurement.detail(fixture.purchaseId()).payments().get(0);
+        var reversal = procurement.requestPaymentReversal(payment.getId(),
+                new MaintenanceProcurementService.PaymentReversalInput("payment-reversal-request-01",
+                        new BigDecimal("2.00"), "SUPPLIER-RETURN-1", "供应商退回多付款"));
+        Long reversalId = reversal.getId();
+        assertEquals(reversalId, procurement.requestPaymentReversal(payment.getId(),
+                new MaintenanceProcurementService.PaymentReversalInput("payment-reversal-request-01",
+                        new BigDecimal("2.00"), "SUPPLIER-RETURN-1", "供应商退回多付款")).getId());
+        identity(10L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.decidePaymentReversal(reversalId,
+                new MaintenanceProcurementService.PaymentReversalDecisionInput(true, "自审")));
+        identity(12L, 3L, "ADMIN");
+        reversal = procurement.decidePaymentReversal(reversal.getId(),
+                new MaintenanceProcurementService.PaymentReversalDecisionInput(true, "退回凭证已核对"));
+        assertEquals("APPROVED", reversal.getStatus());
+        assertEquals(new BigDecimal("8.00"), procurement.detail(fixture.purchaseId()).purchase().getPaidAmount());
+
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        jdbc.update("UPDATE maintenance_purchase SET payment_due_on=? WHERE id=?", today.minusDays(1), fixture.purchaseId());
+        var firstReminder = procurement.createOverdueReminder(fixture.purchaseId(), today);
+        var duplicateReminder = procurement.createOverdueReminder(fixture.purchaseId(), today);
+        assertEquals(firstReminder.getId(), duplicateReminder.getId());
+        assertEquals("OPEN", firstReminder.getStatus());
+        var acknowledged = procurement.acknowledgePaymentReminder(firstReminder.getId());
+        assertEquals("ACKNOWLEDGED", acknowledged.getStatus());
+
+        var month = java.time.YearMonth.now(java.time.ZoneId.of("Asia/Shanghai")).minusMonths(1);
+        jdbc.update("UPDATE maintenance_purchase SET received_at=? WHERE id=?", month.atEndOfMonth().atTime(12, 0), fixture.purchaseId());
+        jdbc.update("UPDATE maintenance_purchase_payment SET create_time=? WHERE purchase_id=?",
+                month.atEndOfMonth().atTime(13, 0), fixture.purchaseId());
+        jdbc.update("UPDATE maintenance_payment_reversal SET reviewed_at=? WHERE payment_id=?",
+                month.atEndOfMonth().atTime(14, 0), payment.getId());
+        var statement = procurement.archiveSupplierStatement(fixture.supplierId(), month.toString());
+        assertEquals(1, statement.lines().size());
+        assertEquals(new BigDecimal("10.00"), statement.lines().get(0).getPaidAmount());
+        assertEquals(new BigDecimal("2.00"), statement.lines().get(0).getReversedAmount());
+        assertEquals(new BigDecimal("15.50"), statement.lines().get(0).getRemainingAmount());
+        var duplicateStatement = procurement.archiveSupplierStatement(fixture.supplierId(), month.toString());
+        assertEquals(statement.statement().getId(), duplicateStatement.statement().getId());
     }
 
     @Test void supplierReconciliationAggregatesReceivedPurchasesAndMultiplePayments() {
@@ -1095,15 +1025,12 @@ class OrderFlowIntegrationTest {
         assertEquals(0, empty.summary().getLedgerAmount().signum());
         assertTrue(empty.purchases().getRecords().isEmpty());
         procurement.receive(fixture.purchaseId());
-        procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
-                "reconciliation-payment-01", new BigDecimal("10.00"), "BANK-001", null));
-        procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
-                "reconciliation-payment-02", new BigDecimal("3.50"), "BANK-002", null));
+        payThroughApproval(fixture.purchaseId(), "reconciliation-payment-01", new BigDecimal("10.00"));
+        payThroughApproval(fixture.purchaseId(), "reconciliation-payment-02", new BigDecimal("3.50"));
         var second = procurement.create(new MaintenanceProcurementService.PurchaseInput(
                 "reconciliation-purchase-02", fixture.supplierId(), null, fixture.input().lines()));
         procurement.receive(second.getId());
-        procurement.recordPayment(second.getId(), new MaintenanceProcurementService.PaymentInput(
-                "reconciliation-payment-03", new BigDecimal("23.50"), "BANK-003", null));
+        payThroughApproval(second.getId(), "reconciliation-payment-03", new BigDecimal("23.50"));
         procurement.create(new MaintenanceProcurementService.PurchaseInput(
                 "reconciliation-still-open", fixture.supplierId(), null, fixture.input().lines()));
         var cancelled = procurement.create(new MaintenanceProcurementService.PurchaseInput(
@@ -1207,8 +1134,8 @@ class OrderFlowIntegrationTest {
     @Test void supplierReconciliationEnforcesTenantRolesAndLogicalDeletion() {
         var fixture = preparePurchase();
         procurement.receive(fixture.purchaseId());
-        var payment = procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
-                "reconciliation-payment-01", BigDecimal.TEN, "BANK-001", null));
+        payThroughApproval(fixture.purchaseId(), "reconciliation-payment-01", BigDecimal.TEN);
+        var payment = procurement.detail(fixture.purchaseId()).payments().get(0);
         seedReconciliationPurchase(800L, fixture.supplierId(), "999.00", "0.00", null);
         seedReconciliationPurchase(801L, fixture.supplierId(), "999.00", "0.00", null);
         jdbc.update("UPDATE maintenance_purchase SET tenant_id=4 WHERE id=800");
