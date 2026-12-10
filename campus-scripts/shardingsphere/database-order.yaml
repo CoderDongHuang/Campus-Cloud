@@ -118,6 +118,24 @@ rules:
           standard:
             shardingColumn: tenant_id
             shardingAlgorithmName: tenant-database
+      maintenance_supplier:
+        actualDataNodes: ds${0..3}.maintenance_supplier
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_purchase:
+        actualDataNodes: ds${0..3}.maintenance_purchase
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_purchase_item:
+        actualDataNodes: ds${0..3}.maintenance_purchase_item
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
     bindingTables:
       - t_order,t_order_snapshot
     shardingAlgorithms:

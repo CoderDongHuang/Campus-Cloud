@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '@shared/utils/request'
+import ProcurementPanel from './ProcurementPanel.vue'
 
 const requests = ref<any[]>([])
 const spaces = ref<any[]>([])
@@ -164,6 +165,7 @@ onMounted(load)
         <el-table-column label="操作" width="180"><template #default="{row}"><el-button link type="primary" @click="restockMaterial(row)">补库</el-button><el-button link type="primary" @click="loadMaterialHistory(row.id)">材料流水</el-button></template></el-table-column>
       </el-table>
     </el-card>
+    <ProcurementPanel :materials="materials" @stock-changed="load" />
     <el-card header="响应时限（分钟）" class="section">
       <el-table :data="policies">
         <el-table-column prop="priority" label="优先级" width="130"/>

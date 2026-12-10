@@ -34,7 +34,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceSlaJob.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -70,6 +70,7 @@ class OrderFlowIntegrationTest {
     @Autowired OrderService service;
     @Autowired AftercareService aftercare;
     @Autowired MaintenanceService maintenance;
+    @Autowired MaintenanceProcurementService procurement;
     @Autowired MaintenanceSlaJob maintenanceSlaJob;
     @Autowired MaintenanceRequestMapper maintenanceRequests;
     @Autowired JdbcTemplate jdbc;
@@ -532,6 +533,254 @@ class OrderFlowIntegrationTest {
         assertEquals(3, maintenance.materials().get(0).getStockQuantity());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='RETURN'", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE action='MATERIAL_RETURN'", Integer.class));
+    }
+
+    @Test void procurementSupplierPurchaseReceiveIsIdempotentAndRestocksAllLines() {
+        identity(10L, 3L, "ADMIN");
+        var firstMaterial = maintenance.createMaterial("PROC-FUSE", "采购保险丝", "个");
+        var secondMaterial = maintenance.createMaterial("PROC-TAPE", "绝缘胶带", "卷");
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-001", "校园维修供应商", "张师傅", "13800138000", "电气材料", "ACTIVE"));
+        var input = new MaintenanceProcurementService.PurchaseInput("purchase-request-00001", supplier.getId(), "首批备货", List.of(
+                new MaintenanceProcurementService.PurchaseLine(firstMaterial.getId(), 3, new BigDecimal("2.50")),
+                new MaintenanceProcurementService.PurchaseLine(secondMaterial.getId(), 2, new BigDecimal("8.00"))));
+        var purchase = procurement.create(input);
+        assertEquals(new BigDecimal("23.50"), purchase.getTotalAmount());
+        assertEquals(purchase.getId(), procurement.create(input).getId());
+        procurement.receive(purchase.getId());
+        procurement.receive(purchase.getId());
+        assertEquals(3, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, firstMaterial.getId()));
+        assertEquals(2, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, secondMaterial.getId()));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='STOCK_IN'", Integer.class));
+        assertEquals("RECEIVED", procurement.detail(purchase.getId()).purchase().getStatus());
+        assertThrows(BizException.class, () -> procurement.cancel(purchase.getId(), "不应取消已入库单"));
+    }
+
+    @Test void procurementRejectsInvalidLinesDuplicateMaterialsAndInactiveSuppliers() {
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("PROC-BOUNDARY", "采购边界材料", "个");
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-BOUNDARY", "边界供应商", "李师傅", "010-12345678", null, "ACTIVE"));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-invalid-0001", supplier.getId(), null, List.of(
+                new MaintenanceProcurementService.PurchaseLine(material.getId(), 1, new BigDecimal("1.001"))))));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-invalid-0002", supplier.getId(), null, List.of(
+                new MaintenanceProcurementService.PurchaseLine(material.getId(), 1, BigDecimal.ONE),
+                new MaintenanceProcurementService.PurchaseLine(material.getId(), 2, BigDecimal.ONE)))));
+        procurement.saveSupplier(supplier.getId(), new MaintenanceProcurementService.SupplierInput(
+                "SUP-BOUNDARY", "边界供应商", "李师傅", "010-12345678", null, "DISABLED"));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-inactive-0001", supplier.getId(), null, List.of(
+                new MaintenanceProcurementService.PurchaseLine(material.getId(), 1, BigDecimal.ONE)))));
+        assertThrows(BizException.class, () -> procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-BOUNDARY", "重复供应商", "李师傅", "010-12345678", null, "ACTIVE")));
+    }
+
+    private record ProcurementFixture(Long supplierId, Long firstMaterialId, Long secondMaterialId,
+                                      MaintenanceProcurementService.PurchaseInput input, Long purchaseId) {}
+
+    private ProcurementFixture preparePurchase() {
+        identity(10L, 3L, "ADMIN");
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-FIXTURE", "材料供应商", "联系人", "13800138000", "维修配件", "ACTIVE"));
+        var first = maintenance.createMaterial("PROC-FIRST", "第一种材料", "个");
+        var second = maintenance.createMaterial("PROC-SECOND", "第二种材料", "个");
+        var input = new MaintenanceProcurementService.PurchaseInput("purchase-fixture-request", supplier.getId(), "采购测试", List.of(
+                new MaintenanceProcurementService.PurchaseLine(first.getId(), 3, new BigDecimal("2.50")),
+                new MaintenanceProcurementService.PurchaseLine(second.getId(), 2, new BigDecimal("8.00"))));
+        return new ProcurementFixture(supplier.getId(), first.getId(), second.getId(), input, procurement.create(input).getId());
+    }
+
+    @Test void procurementRejectsChangedRetryAndPreservesSupplierSnapshot() {
+        var fixture = preparePurchase();
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                fixture.input().requestId(), fixture.supplierId(), "修改说明", fixture.input().lines())));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                fixture.input().requestId(), fixture.supplierId(), fixture.input().note(), List.of(
+                new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 4, new BigDecimal("2.50")),
+                fixture.input().lines().get(1)))));
+        identity(11L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.create(fixture.input()));
+        identity(10L, 3L, "ADMIN");
+        procurement.saveSupplier(fixture.supplierId(), new MaintenanceProcurementService.SupplierInput(
+                "SUP-RENAMED", "供应商新名称", "新联系人", "13800138001", null, "DISABLED"));
+        assertEquals(fixture.purchaseId(), procurement.create(fixture.input()).getId());
+        var reversed = new ArrayList<>(fixture.input().lines());
+        Collections.reverse(reversed);
+        assertEquals(fixture.purchaseId(), procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                fixture.input().requestId(), fixture.supplierId(), fixture.input().note(), reversed)).getId());
+        assertEquals("材料供应商", procurement.detail(fixture.purchaseId()).purchase().getSupplierName());
+        procurement.receive(fixture.purchaseId());
+        assertEquals("RECEIVED", procurement.detail(fixture.purchaseId()).purchase().getStatus());
+    }
+
+    @Test void procurementReceiveRollsBackEveryLineOnFailureAndCanRetry() {
+        var fixture = preparePurchase();
+        jdbc.update("UPDATE maintenance_material SET stock_quantity=? WHERE id=?", Integer.MAX_VALUE, fixture.secondMaterialId());
+        assertThrows(BizException.class, () -> procurement.receive(fixture.purchaseId()));
+        assertEquals(0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+        assertEquals("OPEN", procurement.detail(fixture.purchaseId()).purchase().getStatus());
+        assertNull(procurement.detail(fixture.purchaseId()).purchase().getReceiverId());
+        jdbc.update("UPDATE maintenance_material SET stock_quantity=0 WHERE id=?", fixture.secondMaterialId());
+        procurement.receive(fixture.purchaseId());
+        assertEquals(3, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void procurementConcurrentReceiveAndCancelHaveOneAtomicOutcome(boolean cancelSecond) throws Exception {
+        var fixture = preparePurchase();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> purchaseAtSameTime(start, fixture.purchaseId(), false));
+            var second = executor.submit(() -> purchaseAtSameTime(start, fixture.purchaseId(), cancelSecond));
+            start.countDown();
+            boolean firstResult = first.get(15, TimeUnit.SECONDS);
+            boolean secondResult = second.get(15, TimeUnit.SECONDS);
+            if (cancelSecond) assertNotEquals(firstResult, secondResult);
+            else assertTrue(firstResult && secondResult);
+        } finally {
+            executor.shutdownNow();
+        }
+        boolean received = "RECEIVED".equals(procurement.detail(fixture.purchaseId()).purchase().getStatus());
+        assertEquals(received ? 3 : 0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        assertEquals(received ? 2 : 0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.secondMaterialId()));
+        assertEquals(received ? 2 : 0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+    }
+
+    private boolean purchaseAtSameTime(CountDownLatch start, Long purchaseId, boolean cancel) throws InterruptedException {
+        identity(10L, 3L, "ADMIN");
+        try {
+            start.await();
+            if (cancel) procurement.cancel(purchaseId, "并发取消");
+            else procurement.receive(purchaseId);
+            return true;
+        } catch (BizException rejected) {
+            return false;
+        } finally {
+            UserContext.clear();
+        }
+    }
+
+    @Test void procurementConcurrentCreationWithSameRequestMakesOnePurchase() throws Exception {
+        var fixture = preparePurchase();
+        var input = new MaintenanceProcurementService.PurchaseInput("purchase-concurrent-create", fixture.supplierId(), null, fixture.input().lines());
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<Long> create = () -> {
+            identity(10L, 3L, "ADMIN");
+            try {
+                start.await();
+                return procurement.create(input).getId();
+            } finally { UserContext.clear(); }
+        };
+        try {
+            var first = executor.submit(create);
+            var second = executor.submit(create);
+            start.countDown();
+            assertEquals(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
+        } finally { executor.shutdownNow(); }
+        assertEquals(2, procurement.purchases(null, 1).getTotal());
+        assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_purchase_item", Integer.class));
+    }
+
+    @Test void procurementConcurrentDifferentPurchasesWithReversedLinesUseConsistentMaterialLockOrder() throws Exception {
+        var fixture = preparePurchase();
+        var reversed = new ArrayList<>(fixture.input().lines());
+        Collections.reverse(reversed);
+        var secondPurchase = procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-reversed-lines", fixture.supplierId(), null, reversed));
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> purchaseAtSameTime(start, fixture.purchaseId(), false));
+            var second = executor.submit(() -> purchaseAtSameTime(start, secondPurchase.getId(), false));
+            start.countDown();
+            assertTrue(first.get(15, TimeUnit.SECONDS));
+            assertTrue(second.get(15, TimeUnit.SECONDS));
+        } finally { executor.shutdownNow(); }
+        assertEquals(6, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        assertEquals(4, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.secondMaterialId()));
+        assertEquals(4, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+    }
+
+    @Test void procurementInputBoundariesRejectInvalidQuantityPriceAndMissingData() {
+        var fixture = preparePurchase();
+        for (Integer quantity : Arrays.asList(null, 0, -1, 10001)) {
+            assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                    "purchase-invalid-quantity", fixture.supplierId(), null, List.of(
+                    new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), quantity, BigDecimal.ONE)))));
+        }
+        for (BigDecimal price : Arrays.asList(null, new BigDecimal("-0.01"), new BigDecimal("1000000"))) {
+            assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                    "purchase-invalid-price", fixture.supplierId(), null, List.of(
+                    new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 1, price)))));
+        }
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "short", fixture.supplierId(), null, fixture.input().lines())));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-missing-lines", fixture.supplierId(), null, null)));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-empty-lines", fixture.supplierId(), null, List.of())));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-missing-supplier", null, null, fixture.input().lines())));
+        assertThrows(BizException.class, () -> procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "INVALID", "供应商", "联系人", "invalid", null, "ACTIVE")));
+        assertThrows(BizException.class, () -> procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "INVALID", "供应商", "联系人", "13800138000", null, null)));
+        assertEquals(1, procurement.purchases(null, 1).getTotal());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+    }
+
+    @Test void procurementRolesTenantAndMaterialReferencesAreEnforced() {
+        var fixture = preparePurchase();
+        for (String role : List.of("STUDENT", "WORKER")) {
+            identity(10L, 3L, role);
+            assertThrows(BizException.class, () -> procurement.suppliers());
+            assertThrows(BizException.class, () -> procurement.saveSupplier(fixture.supplierId(),
+                    new MaintenanceProcurementService.SupplierInput("SUP", "供应商", "联系人", "13800138000", null, "ACTIVE")));
+            assertThrows(BizException.class, () -> procurement.detail(fixture.purchaseId()));
+            assertThrows(BizException.class, () -> procurement.create(fixture.input()));
+            assertThrows(BizException.class, () -> procurement.receive(fixture.purchaseId()));
+            assertThrows(BizException.class, () -> procurement.cancel(fixture.purchaseId(), "越权取消"));
+        }
+        identity(10L, 4L, "ADMIN");
+        assertTrue(procurement.purchases(null, 1).getRecords().isEmpty());
+        assertThrows(BizException.class, () -> procurement.receive(fixture.purchaseId()));
+        assertThrows(BizException.class, () -> procurement.cancel(fixture.purchaseId(), "跨校取消"));
+        assertThrows(BizException.class, () -> procurement.create(fixture.input()));
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-FIXTURE", "其他学校供应商", "联系人", "13800138000", null, "ACTIVE"));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-cross-material", supplier.getId(), null, fixture.input().lines())));
+        identity(10L, 3L, "ADMIN");
+        assertEquals(1, procurement.purchases("OPEN", 1).getTotal());
+        assertThrows(BizException.class, () -> procurement.purchases(null, 0));
+        assertThrows(BizException.class, () -> procurement.purchases("INVALID", 1));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+    }
+
+    @Test void procurementCancellationAndPermissionAreTenantScoped() {
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("PROC-CANCEL", "取消测试材料", "个");
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-CANCEL", "取消供应商", "王师傅", "13900139000", null, "ACTIVE"));
+        var purchase = procurement.create(new MaintenanceProcurementService.PurchaseInput("purchase-cancel-0001", supplier.getId(), null, List.of(
+                new MaintenanceProcurementService.PurchaseLine(material.getId(), 4, BigDecimal.ONE))));
+        procurement.cancel(purchase.getId(), "预算调整");
+        procurement.cancel(purchase.getId(), "预算调整");
+        assertEquals("CANCELLED", procurement.detail(purchase.getId()).purchase().getStatus());
+        assertEquals(0, maintenance.materials().stream().filter(row -> row.getId().equals(material.getId())).findFirst().orElseThrow().getStockQuantity());
+        assertThrows(BizException.class, () -> procurement.receive(purchase.getId()));
+        identity(11L, 3L, "STUDENT");
+        assertThrows(BizException.class, () -> procurement.purchases(null, 1));
+        identity(10L, 4L, "ADMIN");
+        assertTrue(procurement.suppliers().isEmpty());
+        assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
     }
 
     private boolean returnAtSameTime(CountDownLatch start, MaterialRepair fixture, String operationId) throws InterruptedException {
