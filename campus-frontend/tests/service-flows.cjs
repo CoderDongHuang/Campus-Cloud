@@ -441,7 +441,7 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.getByRole('button', { name: '提交订单' }).click()
       await page.waitForURL('**/student/orders')
       await page.getByText('ORD-UI', { exact: true }).click()
-      await page.getByRole('button', { name: '模拟支付', exact: true }).click()
+      await page.getByRole('button', { name: '支付', exact: true }).click()
       await clickConfirm(page)
       await page.getByRole('button', { name: '申请退款', exact: true }).waitFor()
       const worker = await context(browser, 'WORKER')

@@ -27,6 +27,9 @@ spring:
 campus:
   payment:
     provider: ${PAYMENT_PROVIDER:mock}
+    campus:
+      base-url: ${CAMPUS_PAYMENT_BASE_URL:}
+      hmac-secret: ${CAMPUS_PAYMENT_HMAC_SECRET:}
   events:
     outbox-enabled: true
 

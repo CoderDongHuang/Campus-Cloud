@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS message_record (
     content TEXT,
     template_code VARCHAR(50),
     status TINYINT DEFAULT 0,
+    attempts INT NOT NULL DEFAULT 0, provider_receipt VARCHAR(200), last_error VARCHAR(200),
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     is_deleted TINYINT DEFAULT 0,

@@ -152,4 +152,59 @@ class PaymentFlowIntegrationTest {
         verify(channel,never()).refundWithId(anyString(),anyString(),any(),any(),anyString());
     }
 
+
+    private PayOrder campusPayment() {
+        configureMock();
+        when(channel.channelName()).thenReturn("campus");
+        when(channel.pay(anyString(),any(),anyString())).thenReturn("CP-1");
+        return service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+    }
+    private Map<String,String> callback(PayOrder payment) {
+        return Map.of("tenantId","3","tradeNo","CP-1","payOrderNo",payment.getPayOrderNo(),
+                "amount","12.50","currency","CNY","status","SUCCESS");
+    }
+    @Test void campusCallbackAppliesOnceAndRestoresTenantIdentity() {
+        PayOrder payment=campusPayment();
+        assertEquals("PAY3-1",payment.getPayOrderNo());
+        when(channel.parseCallback("raw","time","nonce","signature")).thenReturn(callback(payment));
+        when(channel.verifyCallback(anyMap())).thenReturn(true);
+        identity(99L,4L,"ADMIN");
+        service.handleCampusCallback("raw","time","nonce","signature");
+        service.handleCampusCallback("raw","time","nonce","signature");
+        assertEquals(4L,UserContext.currentTenantId());
+        assertEquals(99L,UserContext.currentUserId());
+        assertEquals("PAY_SUCCESS",jdbc.queryForObject("SELECT status FROM pay_order",String.class));
+        verify(sender,times(1)).send(anyString(),anyString(),any());
+    }
+    @Test void campusCallbackRejectsForeignTenantWrongAmountAndOrderNumber() {
+        PayOrder payment=campusPayment();
+        Map<String,String> params=new HashMap<>(callback(payment));
+        when(channel.parseCallback(anyString(),anyString(),anyString(),anyString())).thenReturn(params);
+        when(channel.verifyCallback(anyMap())).thenReturn(true);
+        params.put("tenantId","4");
+        assertThrows(BizException.class,()->service.handleCampusCallback("raw","time","nonce","signature"));
+        params.put("tenantId","3"); params.put("amount","1.00");
+        assertThrows(BizException.class,()->service.handleCampusCallback("raw","time","nonce","signature"));
+        params.put("amount","12.50"); params.put("payOrderNo","WRONG");
+        assertThrows(BizException.class,()->service.handleCampusCallback("raw","time","nonce","signature"));
+        assertEquals("PAYING",jdbc.queryForObject("SELECT status FROM pay_order",String.class));
+        verifyNoInteractions(sender);
+    }
+    @Test void campusCheckoutRequiresPaymentOwnership() {
+        campusPayment();
+        when(channel.launch("CP-1")).thenReturn(Map.of("checkoutUrl","https://school.example/pay"));
+        assertEquals("https://school.example/pay",service.launch("ORD-1").get("checkoutUrl"));
+        identity(8L,3L,"STUDENT");
+        assertThrows(BizException.class,()->service.launch("ORD-1"));
+    }
+
+    @Test void providerSwitchKeepsHistoricalPaymentsOnOriginalChannel() {
+        configureMock();
+        service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);
+        when(channel.channelName()).thenReturn("campus");
+        assertThrows(BizException.class,()->service.refund("ORD-1",new BigDecimal("12.50"),"cancel"));
+        assertThrows(BizException.class,()->service.reconciliationEvidence("ORD-1"));
+        verify(channel,never()).refundWithId(anyString(),anyString(),any(),any(),anyString());
+    }
+
 }

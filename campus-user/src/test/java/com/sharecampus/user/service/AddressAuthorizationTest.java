@@ -28,13 +28,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
+@org.springframework.test.context.TestPropertySource(properties="campus.integration.roster.hmac-secret=01234567890123456789012345678901")
 @SpringJUnitConfig(AddressAuthorizationTest.Config.class)
 class AddressAuthorizationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.user.mapper")
-    @Import({UserService.class, MybatisPlusConfig.class})
+    @Import({UserService.class, SchoolRosterSyncService.class, MybatisPlusConfig.class})
     static class Config {
+        @Bean com.fasterxml.jackson.databind.ObjectMapper json() { return new com.fasterxml.jackson.databind.ObjectMapper(); }
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
             if (mysqlBase != null) {
@@ -59,6 +61,7 @@ class AddressAuthorizationTest {
         @Bean com.sharecampus.user.feign.TenantPolicyClient policy() { return mock(com.sharecampus.user.feign.TenantPolicyClient.class); }
     }
     @Autowired UserService service;
+    @Autowired SchoolRosterSyncService roster;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.sharecampus.user.feign.TenantPolicyClient policy;
     @BeforeEach void prepare() {
@@ -119,6 +122,82 @@ class AddressAuthorizationTest {
         assertThrows(BizException.class, () -> service.auditCertification(cert.getId(),true,"approved"));
         assertEquals("STUDENT",jdbc.queryForObject("SELECT user_type FROM sys_user WHERE id=7",String.class));
         assertEquals(0,service.getCertStatus(7L).getStatus());
+    }
+
+
+    private static final String SECRET = "01234567890123456789012345678901";
+    private String rosterBody(long userId, long version, String room, String status) {
+        return "[{\"userId\":" + userId + ",\"externalSubject\":\"school-7\",\"personNo\":\"S007\","
+                + "\"realName\":\"Student\",\"personType\":\"STUDENT\",\"academicStatus\":\"" + status + "\","
+                + "\"campusName\":\"East\",\"buildingName\":\"A\",\"roomNumber\":" + room + ",\"sourceVersion\":" + version + "}]";
+    }
+    private int sync(String body, String nonce) {
+        String timestamp = Long.toString(java.time.Instant.now().getEpochSecond());
+        String signature = IntegrationSignature.sign(SECRET, "roster:" + AccessGuard.tenantId(), timestamp, nonce, body);
+        return roster.sync(timestamp, nonce, signature, body);
+    }
+    private void schoolAdmin() {
+        identity(1L,3L,"ADMIN");
+        jdbc.update("INSERT INTO sys_user (id,tenant_id,phone,user_type,status) VALUES (7,3,'13800138000','STUDENT',1),(8,4,'13800138001','STUDENT',1)");
+    }
+    @Test void schoolRosterIsIdempotentAndClearsMovedOutDorm() {
+        schoolAdmin();
+        String body = rosterBody(7,1,"\"101\"","ACTIVE");
+        assertEquals(1,sync(body,"batch000000000001"));
+        assertEquals(1,sync(body,"batch000000000001"));
+        sync(rosterBody(7,2,"null","INACTIVE"),"batch000000000002");
+        sync(body,"batch000000000003");
+        identity(7L,3L,"STUDENT");
+        var profile = roster.mine();
+        assertEquals(2L,profile.getSourceVersion());
+        assertNull(profile.getRoomNumber());
+        assertEquals("INACTIVE",profile.getAcademicStatus());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM school_person_profile",Integer.class));
+    }
+    @Test void schoolRosterRejectsTamperingAndUnauthorizedRole() {
+        schoolAdmin();
+        String body=rosterBody(7,1,"\"101\"","ACTIVE");
+        String timestamp=Long.toString(java.time.Instant.now().getEpochSecond());
+        String signature=IntegrationSignature.sign(SECRET,"roster:3",timestamp,"batch000000000001",body);
+        assertThrows(BizException.class,()->roster.sync(timestamp,"batch000000000001",signature,body.replace("101","102")));
+        identity(7L,3L,"STUDENT");
+        assertThrows(BizException.class,()->sync(body,"batch000000000001"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM school_person_profile",Integer.class));
+    }
+    @Test void schoolRosterRejectsConflictingBatchAndSourceVersion() {
+        schoolAdmin();
+        sync(rosterBody(7,1,"\"101\"","ACTIVE"),"batch000000000001");
+        assertThrows(BizException.class,()->sync(rosterBody(7,2,"\"102\"","ACTIVE"),"batch000000000001"));
+        assertThrows(IllegalArgumentException.class,()->sync(rosterBody(7,1,"\"102\"","ACTIVE"),"batch000000000002"));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM school_sync_batch",Integer.class));
+    }
+    @Test void schoolRosterRollsBackEntireBatchAndRejectsForeignAccount() {
+        schoolAdmin();
+        String body=rosterBody(7,1,"\"101\"","ACTIVE");
+        String second=rosterBody(8,1,"\"102\"","ACTIVE").replace("school-7","school-8");
+        String batch=body.substring(0,body.length()-1)+","+second.substring(1);
+        assertThrows(BizException.class,()->sync(batch,"batch000000000001"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM school_person_profile",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM school_sync_batch",Integer.class));
+        sync(body,"batch000000000001");
+        identity(7L,4L,"STUDENT");
+        assertNull(roster.mine());
+    }
+    @Test void concurrentSchoolSyncKeepsOneProfileAndOneBatch() throws Exception {
+        schoolAdmin();
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        Callable<Integer> request=()-> {
+            identity(1L,3L,"ADMIN");
+            try { return sync(rosterBody(7,1,"\"101\"","ACTIVE"),"batch000000000001"); }
+            finally { UserContext.clear(); }
+        };
+        try {
+            var first=executor.submit(request);
+            var second=executor.submit(request);
+            assertEquals(1,first.get(15,TimeUnit.SECONDS));
+            assertEquals(1,second.get(15,TimeUnit.SECONDS));
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM school_person_profile",Integer.class));
+        } finally { executor.shutdownNow(); }
     }
 
 }

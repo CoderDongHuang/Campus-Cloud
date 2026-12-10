@@ -5,6 +5,29 @@ import axios from '@shared/utils/request'
 import { appUrl } from '@shared/utils/navigation'
 
 const router = useRouter()
+const schoolEnabled = ref(false)
+function acceptSession(d: Record<string, string>) {
+    localStorage.setItem('accessToken', d.accessToken); localStorage.setItem('refreshToken', d.refreshToken); localStorage.setItem('userType', d.userType || 'STUDENT')
+    localStorage.setItem('userId', d.userId)
+    localStorage.setItem('nickname', d.nickname || '')
+    const ut = d.userType || 'STUDENT'
+    if (ut === 'STUDENT' || ut === 'WORKER') {
+      const target = appUrl('h5', ut === 'STUDENT' ? '/student' : '/worker')
+      target.hash = 'session=' + encodeURIComponent(JSON.stringify(d))
+      window.location.assign(target.toString())
+    } else { loading.value = false; setTimeout(() => router.push('/dashboard'), 300) }
+}
+async function schoolLogin() {
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    const response = await axios.get('/auth/school/authorize')
+    window.location.assign(response.data.data.url)
+  } catch (error: any) {
+    errorMsg.value = error.response?.data?.message || '学校认证暂时不可用'
+    loading.value = false
+  }
+}
 const mode = ref<'signin' | 'signup'>('signin')
 const activeRole = ref('student')
 const account = ref('')
@@ -59,15 +82,7 @@ async function login() {
   try {
     const res = await axios.post('/api/v1/auth/login', { phone: account.value, password: password.value })
     const d = res.data.data
-    localStorage.setItem('accessToken', d.accessToken); localStorage.setItem('refreshToken', d.refreshToken); localStorage.setItem('userType', d.userType || 'STUDENT')
-    localStorage.setItem('userId', d.userId)
-    localStorage.setItem('nickname', d.nickname || '')
-    const ut = d.userType || 'STUDENT'
-    if (ut === 'STUDENT' || ut === 'WORKER') {
-      const target = appUrl('h5', ut === 'STUDENT' ? '/student' : '/worker')
-      target.hash = 'session=' + encodeURIComponent(JSON.stringify(d))
-      window.location.assign(target.toString())
-    } else { loading.value = false; setTimeout(() => router.push('/dashboard'), 300) }
+    acceptSession(d)
   } catch (e: any) {
     const code = e?.response?.data?.code
     const map: Record<number,string> = { 1001:'用户不存在，请检查账号', 1002:'密码错误', 1006:'账号已被禁用' }
@@ -114,7 +129,26 @@ async function register() {
   loading.value = false
 }
 
-onMounted(() => generateCaptcha())
+onMounted(async () => {
+  generateCaptcha()
+  const callback = new URLSearchParams(window.location.search)
+  const code = callback.get('code')
+  const state = callback.get('state')
+  if (code || callback.has('error')) {
+    await router.replace('/login')
+    loading.value = true
+    try {
+      if (!code || !state) throw new Error('学校认证已取消或回调参数缺失')
+      const response = await axios.post('/auth/school/login', { code, state })
+      acceptSession(response.data.data)
+    } catch (error: any) {
+      errorMsg.value = error.response?.data?.message || error.message || '学校认证失败'
+      loading.value = false
+    }
+  }
+  try { schoolEnabled.value = (await axios.get('/auth/school/options')).data.data.enabled }
+  catch { schoolEnabled.value = false }
+})
 </script>
 
 <template>
@@ -162,6 +196,7 @@ onMounted(() => generateCaptcha())
         </div>
         <p v-if="errorMsg" class="err">{{ errorMsg }}</p>
         <button type="submit" class="btn" :disabled="loading">{{ loading ? '...' : currentRole.btn }}</button>
+        <button v-if="schoolEnabled" type="button" class="btn" :disabled="loading" @click="schoolLogin">学校统一身份认证</button>
         <p class="tip">编程星辰海 / CoderDongHuang</p>
       </form>
 

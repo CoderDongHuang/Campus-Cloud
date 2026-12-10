@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
 import { ElMessage } from 'element-plus'
+import SchoolProfilesPanel from './SchoolProfilesPanel.vue'
 
 const certifications = ref<any[]>([])
 async function fetch() {
@@ -34,6 +35,7 @@ onMounted(fetch)
         </el-table-column>
       </el-table>
     </el-card>
+    <SchoolProfilesPanel />
   </div>
 </template>
 <style scoped>.ph{margin-bottom:20px}.ph h2{margin:0;font-size:20px}</style>

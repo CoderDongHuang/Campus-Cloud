@@ -28,6 +28,17 @@ class GatewayAuthorizationTest {
         assertEquals(401, request("/api/v1/order/my", "ADMIN", false));
     }
 
+    @Test void campusCallbackAllowsGatewayEnvelopeAndStillRejectsDirectRequests() throws Exception {
+        UserContext.clear();
+        var request = new MockHttpServletRequest("POST", "/api/v1/payment/campus/notify");
+        request.addHeader("X-Gateway-Key", GatewayAuthFilter.GATEWAY_KEY_VALUE);
+        FilterChain chain = mock(FilterChain.class);
+        new GatewayAuthFilter().doFilter(request, new MockHttpServletResponse(), chain);
+        verify(chain).doFilter(any(), any());
+        assertEquals(401, request("/api/v1/payment/campus/notify", "ADMIN", false));
+        assertEquals(403, request("/api/v1/user/admin/school/roster/sync", "STUDENT", true));
+    }
+
     @Test void privilegedRoutesRequireMatchingRoles() throws Exception {
         assertEquals(403, request("/api/v1/order/admin/list", "STUDENT", true));
         assertEquals(403, request("/api/v1/settlement/wallet", "STUDENT", true));

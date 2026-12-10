@@ -35,6 +35,7 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private static final List<String> whiteUrls = java.util.List.of(
         "/api/v1/auth/login", "/api/v1/auth/login/sms", "/api/v1/auth/register",
         "/api/v1/auth/refresh", "/api/v1/auth/sms/send",
+        "/api/v1/payment/campus/notify", "/api/v1/auth/school/options", "/api/v1/auth/school/authorize", "/api/v1/auth/school/login",
         "/doc.html", "/v3/api-docs/**", "/ws/**", "/actuator/health"
     );
 

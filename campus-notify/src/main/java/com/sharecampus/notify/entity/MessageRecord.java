@@ -13,5 +13,8 @@ public class MessageRecord extends BaseEntity {
     private String title;
     private String content;
     private String templateCode;
+    private Integer attempts;
+    private String providerReceipt;
+    private String lastError;
     private Integer status;   // 0待发送 1成功 2失败
 }

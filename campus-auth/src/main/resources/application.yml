@@ -24,6 +24,16 @@ mybatis-plus:
 
 # 验证码配置
 campus:
+  integration:
+    sso:
+      enabled: ${SCHOOL_SSO_ENABLED:false}
+      tenant-id: ${SCHOOL_SSO_TENANT_ID:0}
+      authorization-uri: ${SCHOOL_SSO_AUTHORIZATION_URI:}
+      token-uri: ${SCHOOL_SSO_TOKEN_URI:}
+      user-info-uri: ${SCHOOL_SSO_USER_INFO_URI:}
+      client-id: ${SCHOOL_SSO_CLIENT_ID:}
+      client-secret: ${SCHOOL_SSO_CLIENT_SECRET:}
+      redirect-uri: ${SCHOOL_SSO_REDIRECT_URI:}
   sms:
     code-expire: 300          # 验证码 5 分钟过期
     resend-interval: 60       # 重发间隔 60 秒

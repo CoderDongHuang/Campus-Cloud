@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
+import DeliveryPanel from './DeliveryPanel.vue'
 const messages = ref<any[]>([])
 onMounted(async () => { try { const res = await http.get('/api/v1/notify/inbox', { params: { page: 1, size: 20 } }); messages.value = res.data.data || [] } catch {} })
 </script>
@@ -18,6 +19,7 @@ onMounted(async () => { try { const res = await http.get('/api/v1/notify/inbox',
         </el-table-column>
       </el-table>
     </el-card>
+    <DeliveryPanel />
   </div>
 </template>
 <style scoped>.ph{margin-bottom:20px}.ph h2{margin:0;font-size:20px}</style>

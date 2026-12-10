@@ -33,8 +33,9 @@ class NotifyIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.notify.mapper")
-    @Import({NotifyService.class, MybatisPlusConfig.class})
+    @Import({NotifyService.class, MybatisPlusConfig.class, NotificationDeliveryService.class, NotificationDeliveryJob.class})
     static class Config {
+        @Bean NotificationChannel channel() { return mock(NotificationChannel.class); }
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
             if (mysqlBase != null) {
@@ -59,10 +60,16 @@ class NotifyIntegrationTest {
 
     }
     @Autowired NotifyService service;
+    @Autowired NotificationChannel channel;
+    @Autowired NotificationDeliveryService delivery;
+    @Autowired NotificationDeliveryJob job;
     @Autowired JdbcTemplate jdbc;
 
     @BeforeEach void prepare() {
         UserContext.clear();
+        reset(channel);
+        when(channel.type()).thenReturn("SMS_MOCK");
+        when(channel.send(any())).thenReturn("MOCK-RECEIPT");
         if (System.getProperty("campus.test.mysql.base-url") == null) {
             jdbc.execute("DROP ALL OBJECTS");
         } else {
@@ -107,6 +114,73 @@ class NotifyIntegrationTest {
     @Test void notificationTenantContextIsRestored() {
         service.handleInbox(event("ORD-1"));assertEquals(3L,UserContext.currentTenantId());
         identity(7L,4L,"STUDENT");assertTrue(service.myInbox(7L,1,20).isEmpty());
+    }
+
+
+    private long campusMessage() {
+        when(channel.type()).thenReturn("CAMPUS");
+        var message=event("ORD-CAMPUS");
+        service.handleSms(message);
+        service.handleSms(message);
+        assertEquals(1,service.myMessages(7L).size());
+        return service.myMessages(7L).get(0).getId();
+    }
+    @Test void campusMessagePersistsBeforeDeliveryAndRetriesSameEventKey() {
+        long id=campusMessage();
+        when(channel.send(any())).thenThrow(new IllegalStateException("offline")).thenReturn("DELIVERED-1");
+        delivery.deliver(id);
+        var failed=service.myMessages(7L).get(0);
+        assertEquals(2,failed.getStatus());
+        assertEquals(1,failed.getAttempts());
+        delivery.deliver(id);
+        delivery.deliver(id);
+        var success=service.myMessages(7L).get(0);
+        assertEquals(1,success.getStatus());
+        assertEquals(2,success.getAttempts());
+        assertEquals("DELIVERED-1",success.getProviderReceipt());
+        var events=org.mockito.ArgumentCaptor.forClass(MessageRecord.class);
+        verify(channel,times(2)).send(events.capture());
+        assertEquals(events.getAllValues().get(0).getEventKey(),events.getAllValues().get(1).getEventKey());
+    }
+    @Test void campusDeliveryStopsAfterFiveFailuresAndAdminCanRetry() {
+        long id=campusMessage();
+        when(channel.send(any())).thenThrow(new IllegalStateException("offline"));
+        for (int attempt=0;attempt<7;attempt++) delivery.deliver(id);
+        verify(channel,times(5)).send(any());
+        assertThrows(BizException.class,()->delivery.retry(id));
+        identity(1L,3L,"ADMIN");
+        doReturn("RECOVERED").when(channel).send(any());
+        delivery.retry(id);
+        assertEquals(1,service.myMessages(7L).get(0).getStatus());
+    }
+    @Test void campusDeliveryUsesRecordTenantAndRestoresJobIdentity() {
+        campusMessage();
+        when(channel.send(any())).thenAnswer(invocation->{
+            assertEquals(3L,UserContext.currentTenantId());
+            return "DELIVERED";
+        });
+        identity(1L,4L,"ADMIN");
+        job.dispatch();
+        assertEquals(4L,UserContext.currentTenantId());
+        assertEquals(1L,UserContext.currentUserId());
+        assertTrue(delivery.list(1,50).isEmpty());
+        identity(1L,3L,"ADMIN");
+        assertEquals(1,delivery.list(1,50).get(0).getStatus());
+    }
+    @Test void concurrentDeliverySendsOneSuccessfulExternalMessage() throws Exception {
+        long id=campusMessage();
+        when(channel.send(any())).thenReturn("DELIVERED");
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        Callable<Void> request=()->{
+            identity(1L,3L,"ADMIN");
+            try { delivery.deliver(id); return null; }
+            finally { UserContext.clear(); }
+        };
+        try {
+            var first=executor.submit(request); var second=executor.submit(request);
+            first.get(15,TimeUnit.SECONDS); second.get(15,TimeUnit.SECONDS);
+            verify(channel,times(1)).send(any());
+        } finally { executor.shutdownNow(); }
     }
 
 }
