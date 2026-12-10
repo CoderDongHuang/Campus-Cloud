@@ -305,6 +305,8 @@ class OrderFlowIntegrationTest {
         assertEquals(3, updated.getEscalationLevel());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE request_id=? AND action='SLA_ESCALATE'", Integer.class, repair.getId()));
         assertEquals(0L, jdbc.queryForObject("SELECT actor_id FROM maintenance_log WHERE request_id=? AND action='SLA_ESCALATE'", Long.class, repair.getId()));
+        verify(sender, times(1)).send(eq("notify.exchange"), eq("notify.inbox"), argThat(message ->
+                "maintenance.sla".equals(message.getType()) && message.getData().endsWith(":7")));
     }
 
     @Test void assetMaintenanceHistoryIsSchoolAdminOnlyAndTenantScoped() {

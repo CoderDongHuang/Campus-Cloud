@@ -33,7 +33,10 @@ public class NotifyService {
         if (parts.length != 2) throw new IllegalArgumentException("通知缺少收件用户");
         Long userId = Long.valueOf(parts[1]);
         String eventKey = message.getMessageId() + (sms ? ":SMS" : ":INBOX");
-        String title = message.getType().contains("paid") ? "订单支付成功" : message.getType().contains("completed") ? "服务已完成" : "订单通知";
+        String title = message.getType().contains("paid") ? "订单支付成功"
+                : message.getType().contains("completed") ? "服务已完成"
+                : message.getType().startsWith("maintenance.sla") ? "校园维修时限提醒"
+                : "订单通知";
         MessageRecord record = new MessageRecord();
         record.setId(cn.hutool.core.util.IdUtil.getSnowflake().nextId());
         record.setEventKey(eventKey);
@@ -52,7 +55,9 @@ public class NotifyService {
         inbox.setTenantId(AccessGuard.tenantId());
         inbox.setUserId(userId);
         inbox.setTitle(title);
-        inbox.setContent("订单 " + parts[0] + " " + title);
+        inbox.setContent(message.getType().startsWith("maintenance.sla")
+                ? "校园维修工单 " + parts[0] + " 已超出服务时限，请查看处理进度"
+                : "订单 " + parts[0] + " " + title);
         inbox.setMsgType("INBOX");
         inbox.setIsRead(0);
         inbox.setCreateTime(LocalDateTime.now());
