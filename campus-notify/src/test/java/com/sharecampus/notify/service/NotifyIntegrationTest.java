@@ -88,6 +88,17 @@ class NotifyIntegrationTest {
         assertEquals(2,service.myInbox(7L,1,20).size());
         assertEquals(2,service.myMessages(7L).size());
     }
+    @Test void maintenanceSlaNoticeHasActionableInboxContentAndIsIdempotent() {
+        var message = com.sharecampus.common.mq.MqMessage.of("maintenance.sla", "MNT-123:7");
+        message.setTenantId(3L);
+        service.handleInbox(message);
+        service.handleInbox(message);
+
+        var inbox = service.myInbox(7L, 1, 20);
+        assertEquals(1, inbox.size());
+        assertEquals("校园维修时限提醒", inbox.get(0).getTitle());
+        assertEquals("校园维修工单 MNT-123 已超出服务时限，请查看处理进度", inbox.get(0).getContent());
+    }
     @Test void smsSimulationHasPersistentDeliveryReceipt() {
         var message=event("ORD-1");service.handleSms(message);service.handleSms(message);
         var records=service.myMessages(7L);assertEquals(1,records.size());assertEquals("SMS_MOCK",records.get(0).getType());

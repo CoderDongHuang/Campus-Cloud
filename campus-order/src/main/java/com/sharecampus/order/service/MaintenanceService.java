@@ -5,6 +5,9 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.sharecampus.common.core.exception.BizException;
 import com.sharecampus.common.core.exception.ErrorCode;
 import com.sharecampus.common.core.model.Result;
+import com.sharecampus.common.mq.MqConstants;
+import com.sharecampus.common.mq.MqMessage;
+import com.sharecampus.common.mq.MqSender;
 import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.common.security.UserContext;
 import com.sharecampus.order.OrderIdGenerator;
@@ -31,6 +34,7 @@ public class MaintenanceService {
     private final MaintenanceRequestMapper requests;
     private final MaintenanceLogMapper logs;
     private final UserOrderClient users;
+    private final MqSender mqSender;
     private final OrderIdGenerator ids;
 
     public List<MaintenanceSpace> spaces(Long parentId) {
@@ -352,6 +356,8 @@ public class MaintenanceService {
         request.setSlaState("BREACHED");
         requests.updateById(request);
         log(request, "SLA_ESCALATE", old, old, "SLA 超时升级到第 " + level + " 级");
+        mqSender.send(MqConstants.NOTIFY_EXCHANGE, "notify.inbox",
+                MqMessage.of("maintenance.sla", request.getRequestNo() + ":" + request.getUserId()));
         return true;
     }
 
