@@ -80,6 +80,11 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/spaces') return respond(maintenanceSpaces)
     if (path === '/order/maintenance/assets') return respond(maintenanceAssets)
     if (path === '/order/maintenance/admin/sla') return respond(maintenancePolicies)
+    if (path === '/order/maintenance/admin/workers') return respond([{ id: '701', workerId: '9' }])
+    if (path === '/order/maintenance/admin/worker-skills/pending') return respond([])
+    if (path === '/order/maintenance/admin/worker-leaves/pending') return respond([])
+    if (path === '/order/maintenance/worker/scheduling') return respond({ workerId: '9', schedules: [], skills: [], areas: [], leaves: [] })
+    if (path === '/order/maintenance/admin/501/candidates') return respond([{ workerId: 9, available: true }])
     if (path === '/order/maintenance/materials' && method === 'GET') return respond(maintenanceMaterials)
     if (path === '/order/maintenance/admin/suppliers' && method === 'GET') return respond(maintenanceSuppliers)
     if (path === '/order/maintenance/admin/quotes' && method === 'GET') return respond({ records: maintenanceQuotes, total: maintenanceQuotes.length })
@@ -317,7 +322,12 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance' && method === 'GET') return respond(maintenanceRequest ? [maintenanceRequest] : [])
     if (path === '/order/maintenance/admin/501/quote' && method === 'PUT') { maintenanceRequest.feeAmount = body.amount; maintenanceRequest.status = Number(body.amount) ? 'PENDING_PAYMENT' : 'OPEN'; maintenanceRequest.paymentStatus = Number(body.amount) ? 'SIMULATED_PENDING' : 'NOT_REQUIRED'; return respond(null) }
     if (path === '/order/maintenance/501/simulate-payment' && method === 'PUT') { maintenanceRequest.status = 'OPEN'; maintenanceRequest.paymentStatus = 'SIMULATED_PAID'; return respond(null) }
-    if (path === '/order/maintenance/admin/501/assign' && method === 'PUT') { maintenanceRequest.status = 'ASSIGNED'; maintenanceRequest.workerId = body.workerId; return respond(null) }
+    if (path === '/order/maintenance/admin/501/assign' && method === 'PUT') { assert.equal(body.durationMinutes, 60); assert.ok(body.scheduledStartAt); maintenanceRequest.status = 'ASSIGNED'; maintenanceRequest.workerId = body.workerId; maintenanceRequest.scheduledStartAt = body.scheduledStartAt; return respond(null) }
+    if (path === '/order/maintenance/worker/scheduling/weekly' && method === 'PUT') return respond(body)
+    if (path === '/order/maintenance/worker/scheduling/skills' && method === 'PUT') return respond([])
+    if (path === '/order/maintenance/worker/scheduling/areas' && method === 'PUT') return respond([])
+    if (path === '/order/maintenance/worker/scheduling/leaves' && method === 'POST') return respond({ ...body, id: '778', status: 'PENDING' })
+    if (path === '/order/maintenance/worker/scheduling/leaves' && method === 'GET') return respond([])
     if (path.startsWith('/order/maintenance/worker/501/') && method === 'PUT') {
       const action = path.split('/').pop()
       if (action === 'checkin') assert.match(body.photo, /^https:\/\/files\.example\//)
@@ -535,6 +545,12 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
         .getByRole('cell', { name: '3', exact: true }).waitFor()
       await operations.getByRole('button', { name: '检查 SLA 超时' }).click()
       await operations.getByRole('button', { name: '派单', exact: true }).click()
+      await operations.locator('.el-message-box input').fill('2026-12-12T10:00')
+      await operations.locator('.el-message-box:visible').getByRole('button', { name: '确定', exact: true }).click()
+      await operations.locator('.el-message-box input').fill('60')
+      await operations.locator('.el-message-box:visible').getByRole('button', { name: '确定', exact: true }).click()
+      await operations.locator('.el-message-box input').fill('')
+      await operations.locator('.el-message-box:visible').getByRole('button', { name: '确定', exact: true }).click()
       await operations.locator('.el-message-box input').fill('9')
       await operations.locator('.el-message-box:visible').getByRole('button', { name: '确定', exact: true }).click()
       await operations.getByText('已派单', { exact: true }).waitFor()

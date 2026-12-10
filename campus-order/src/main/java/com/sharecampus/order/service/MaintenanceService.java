@@ -12,7 +12,6 @@ import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.common.security.UserContext;
 import com.sharecampus.order.OrderIdGenerator;
 import com.sharecampus.order.entity.*;
-import com.sharecampus.order.feign.UserOrderClient;
 import com.sharecampus.order.mapper.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
@@ -35,9 +34,9 @@ public class MaintenanceService {
     private final MaintenanceLogMapper logs;
     private final MaintenanceMaterialMapper materials;
     private final MaintenanceMaterialLogMapper materialLogs;
-    private final UserOrderClient users;
     private final MqSender mqSender;
     private final OrderIdGenerator ids;
+    private final MaintenanceSchedulingService scheduling;
 
     public List<MaintenanceSpace> spaces(Long parentId) {
         return spaces.selectList(new LambdaQueryWrapper<MaintenanceSpace>()
@@ -421,14 +420,27 @@ public class MaintenanceService {
     @Transactional
     public void assign(Long id, Long workerId) {
         AccessGuard.requireRole("ADMIN");
-        if (workerId == null || users.workerEligible(workerId).getCode() != 200) throw new BizException(ErrorCode.FORBIDDEN);
+        throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW, "请提供派单时段并使用师傅排班调度");
+    }
+
+    @Transactional
+    public void assignScheduled(Long id, Long workerId, LocalDateTime startsAt, Integer durationMinutes, String requiredSkill) {
+        AccessGuard.requireRole("ADMIN");
+        if (workerId == null || startsAt == null || durationMinutes == null || durationMinutes < 15 || durationMinutes > 1440)
+            throw new BizException(ErrorCode.PARAM_ERROR);
         MaintenanceRequest request = lockRequest(id);
         requireStatus(request, "OPEN", "REWORK");
+        LocalDateTime endsAt = startsAt.plusMinutes(durationMinutes);
+        scheduling.validateAssignment(workerId, id, request.getSpaceId(), requiredSkill, startsAt, endsAt);
         String old = request.getStatus();
         request.setWorkerId(workerId);
+        request.setScheduledStartAt(startsAt);
+        request.setScheduledEndAt(endsAt);
+        request.setRequiredSkill(requiredSkill == null || requiredSkill.isBlank() ? null : requiredSkill.trim().toUpperCase(java.util.Locale.ROOT));
         request.setStatus("ASSIGNED");
         requests.updateById(request);
-        log(request, "ASSIGN", old, "ASSIGNED", "派单给师傅 " + workerId);
+        log(request, "ASSIGN", old, "ASSIGNED", "派单给师傅 " + workerId + "，预约=" + startsAt + " 至 " + endsAt
+                + (request.getRequiredSkill() == null ? "" : "，技能=" + request.getRequiredSkill()));
     }
 
     @Transactional

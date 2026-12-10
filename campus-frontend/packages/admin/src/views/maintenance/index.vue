@@ -9,6 +9,9 @@ const spaces = ref<any[]>([])
 const assets = ref<any[]>([])
 const policies = ref<any[]>([])
 const materials = ref<any[]>([])
+const workers = ref<any[]>([])
+const pendingSkills = ref<any[]>([])
+const pendingLeaves = ref<any[]>([])
 const materialHistory = ref<any[] | null>(null)
 const pendingStockOperations = new Map<string, string>()
 const history = ref<any[] | null>(null)
@@ -17,21 +20,32 @@ const assetForm = ref({ spaceId: undefined as number | undefined, assetCode: '',
 const materialForm = ref({ materialCode: '', name: '', unit: '' })
 const loading = ref(false)
 
+function formatLocalDateTime(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 async function load() {
   loading.value = true
   try {
-    const [requestResponse, spaceResponse, assetResponse, policyResponse, materialResponse] = await Promise.all([
+    const [requestResponse, spaceResponse, assetResponse, policyResponse, materialResponse, workerResponse, skillResponse, leaveResponse] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
       http.get('/api/v1/order/maintenance/spaces'),
       http.get('/api/v1/order/maintenance/assets'),
       http.get('/api/v1/order/maintenance/admin/sla'),
       http.get('/api/v1/order/maintenance/materials'),
+      http.get('/api/v1/order/maintenance/admin/workers'),
+      http.get('/api/v1/order/maintenance/admin/worker-skills/pending'),
+      http.get('/api/v1/order/maintenance/admin/worker-leaves/pending'),
     ])
     requests.value = requestResponse.data.data || []
     spaces.value = spaceResponse.data.data || []
     assets.value = assetResponse.data.data || []
     policies.value = policyResponse.data.data || []
     materials.value = materialResponse.data.data || []
+    workers.value = workerResponse.data.data || []
+    pendingSkills.value = skillResponse.data.data || []
+    pendingLeaves.value = leaveResponse.data.data || []
   } catch (error: any) { ElMessage.error(error.message || '校园维修数据加载失败') }
   finally { loading.value = false }
 }
@@ -104,11 +118,50 @@ async function quote(row: any) {
 
 async function assign(row: any) {
   try {
-    const answer = await ElMessageBox.prompt('输入已认证师傅的用户编号', '派单', {
-      inputPattern: /^\d+$/, inputErrorMessage: '请输入有效用户编号',
+    const defaultStart = new Date()
+    defaultStart.setDate(defaultStart.getDate() + 1)
+    defaultStart.setHours(9, 0, 0, 0)
+    const startAnswer = await ElMessageBox.prompt('选择预约开始时间', '派单时段', {
+      inputType: 'datetime-local', inputValue: formatLocalDateTime(defaultStart),
+      inputPattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, inputErrorMessage: '请填写 YYYY-MM-DDTHH:mm',
     })
-    await http.put(`/api/v1/order/maintenance/admin/${row.id}/assign`, { workerId: Number(answer.value) })
+    const durationAnswer = await ElMessageBox.prompt('预计服务时长（分钟）', '派单时段', {
+      inputValue: '60', inputPattern: /^(?:[1-9]\d|[1-9]\d{2}|1[0-3]\d{2}|14[0-3]\d|1440)$/, inputErrorMessage: '时长应为 15 至 1440 分钟',
+    })
+    const durationMinutes = Number(durationAnswer.value)
+    if (durationMinutes < 15) return ElMessage.error('时长应为 15 至 1440 分钟')
+    const skillAnswer = await ElMessageBox.prompt('必需技能编号，可留空', '技能条件', { inputValue: '' })
+    const requiredSkill = skillAnswer.value.trim().toUpperCase()
+    const candidates = await http.get(`/api/v1/order/maintenance/admin/${row.id}/candidates`, {
+      params: { startsAt: `${startAnswer.value}:00`, durationMinutes, requiredSkill: requiredSkill || undefined },
+    })
+    const available = candidates.data.data || []
+    if (!available.length) return ElMessage.error('该时段没有同时满足技能、服务区域、排班和请假条件的师傅')
+    const answer = await ElMessageBox.prompt(`可派师傅：${available.map((item: any) => item.workerId).join(', ')}`, '选择师傅', {
+      inputValue: String(available[0].workerId), inputPattern: /^\d+$/, inputErrorMessage: '请选择可派师傅编号',
+    })
+    const workerId = Number(answer.value)
+    if (!available.some((item: any) => item.workerId === workerId)) return ElMessage.error('所选师傅不在可派名单中')
+    await http.put(`/api/v1/order/maintenance/admin/${row.id}/assign`, {
+      workerId, scheduledStartAt: `${startAnswer.value}:00`, durationMinutes, requiredSkill: requiredSkill || null,
+    })
     ElMessage.success('维修工单已派发'); await load()
+  } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
+}
+
+async function decideSkill(row: any, approved: boolean) {
+  try {
+    const note = await ElMessageBox.prompt(approved ? '技能核验备注' : '驳回原因', '师傅技能审核', { inputValue: approved ? '材料已核验' : '' })
+    await http.put(`/api/v1/order/maintenance/admin/worker-skills/${row.id}/decision`, { approved, note: note.value })
+    await load()
+  } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
+}
+
+async function decideLeave(row: any, approved: boolean) {
+  try {
+    const note = await ElMessageBox.prompt(approved ? '审批备注' : '驳回原因', '师傅请假审核', { inputValue: approved ? '已核对排班' : '' })
+    await http.put(`/api/v1/order/maintenance/admin/worker-leaves/${row.id}/decision`, { approved, note: note.value })
+    await load()
   } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
 }
 
@@ -182,6 +235,22 @@ onMounted(load)
       </el-table>
       <p class="hint">默认时限为紧急 5/15/120、高 15/30/240、普通 60/180/1440、低 240/480/4320 分钟。</p>
     </el-card>
+    <div class="form-grid section">
+      <el-card header="师傅与认证技能">
+        <el-table :data="workers" size="small"><el-table-column prop="workerId" label="师傅用户编号" /></el-table>
+        <el-table :data="pendingSkills" size="small" class="section">
+          <el-table-column prop="workerId" label="师傅"/><el-table-column prop="skillCode" label="申请技能"/>
+          <el-table-column label="审核"><template #default="{row}"><el-button link type="success" @click="decideSkill(row, true)">通过</el-button><el-button link type="danger" @click="decideSkill(row, false)">驳回</el-button></template></el-table-column>
+        </el-table>
+      </el-card>
+      <el-card header="师傅请假审批">
+        <el-table :data="pendingLeaves" size="small">
+          <el-table-column prop="workerId" label="师傅"/><el-table-column prop="startsAt" label="开始"/><el-table-column prop="endsAt" label="结束"/>
+          <el-table-column prop="reason" label="原因" min-width="120"/>
+          <el-table-column label="审核"><template #default="{row}"><el-button link type="success" @click="decideLeave(row, true)">通过</el-button><el-button link type="danger" @click="decideLeave(row, false)">驳回</el-button></template></el-table-column>
+        </el-table>
+      </el-card>
+    </div>
     <el-card header="维修请求" class="section">
       <el-table :data="requests">
         <el-table-column prop="requestNo" label="报修单号" min-width="180"/>
