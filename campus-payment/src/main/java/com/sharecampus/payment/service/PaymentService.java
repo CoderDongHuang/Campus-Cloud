@@ -55,7 +55,8 @@ public class PaymentService {
             return existing;
         }
         PayOrder payOrder = new PayOrder();
-        payOrder.setPayOrderNo("PAY" + IdUtil.getSnowflake().nextIdStr());
+        payOrder.setPayOrderNo("campus".equals(paymentChannel.channelName())
+                ? "PAY" + AccessGuard.tenantId() + "-" + orderId : "PAY" + IdUtil.getSnowflake().nextIdStr());
         payOrder.setOrderId(orderId);
         payOrder.setOrderNo(orderNo);
         payOrder.setUserId(userId);
@@ -80,10 +81,34 @@ public class PaymentService {
         PayOrder existing = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
                 .eq(PayOrder::getChannelTradeNo, channelTradeNo).last("FOR UPDATE"));
         if (existing == null) throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
-        if (!existing.getAmount().toPlainString().equals(params.get("amount"))
+        if (!paymentChannel.channelName().equals(existing.getChannel())
+                || params.get("amount") == null || existing.getAmount().compareTo(new BigDecimal(params.get("amount"))) != 0
                 || !existing.getPayOrderNo().equals(params.get("payOrderNo"))
                 || !"SUCCESS".equals(params.get("status"))) throw new BizException(ErrorCode.PAY_CALLBACK_ERROR);
         markPaid(existing, params.toString());
+    }
+
+    @Transactional
+    public void handleCampusCallback(String body, String timestamp, String nonce, String signature) {
+        if (!"campus".equals(paymentChannel.channelName())) throw new BizException(ErrorCode.PAY_CALLBACK_ERROR);
+        Map<String, String> params = paymentChannel.parseCallback(body, timestamp, nonce, signature);
+        UserContext previous = UserContext.get();
+        UserContext identity = new UserContext();
+        identity.setTenantId(Long.valueOf(params.get("tenantId")));
+        try {
+            UserContext.set(identity);
+            handleCallback(params.get("tradeNo"), params);
+        } finally {
+            if (previous == null) UserContext.clear();
+            else UserContext.set(previous);
+        }
+    }
+
+    public Map<String, String> launch(String orderNo) {
+        PayOrder payment = query(orderNo, AccessGuard.userId());
+        if (!"PAYING".equals(payment.getStatus())) return Map.of();
+        if (!paymentChannel.channelName().equals(payment.getChannel())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        return paymentChannel.launch(payment.getChannelTradeNo());
     }
 
     private void markPaid(PayOrder payment, String evidence) {
@@ -106,6 +131,9 @@ public class PaymentService {
                 .eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getPayTime).orderByDesc(PayOrder::getCreateTime).last("LIMIT 1 FOR UPDATE"));
         if (payment == null || !"PAY_SUCCESS".equals(payment.getStatus())) {
             throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        }
+        if (!paymentChannel.channelName().equals(payment.getChannel())) {
+            throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "退款需要使用原支付渠道");
         }
         if (amount.compareTo(payment.getAmount()) > 0) throw new BizException(ErrorCode.REFUND_AMOUNT_EXCEED);
         if (amount.signum() == 0 && payment.getAmount().signum() > 0) throw new BizException(ErrorCode.PARAM_ERROR);
@@ -153,6 +181,9 @@ public class PaymentService {
                 .eq(PayOrder::getOrderNo, orderNo).orderByDesc(PayOrder::getPayTime)
                 .orderByDesc(PayOrder::getCreateTime).last("LIMIT 1"));
         if (payment == null) throw new BizException(ErrorCode.PAY_ORDER_NOT_FOUND);
+        if (!paymentChannel.channelName().equals(payment.getChannel())) {
+            throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "对账需要使用原支付渠道");
+        }
         return Map.of("status", payment.getStatus(), "amount", payment.getAmount(),
                 "channelStatus", paymentChannel.query(payment.getChannelTradeNo()));
     }

@@ -16,6 +16,10 @@ public interface PaymentChannel {
         return refund(tradeNo, amount, total, reason);
     }
     default String queryRefund(String channelRefundNo) { return "PROCESSING"; }
+    default Map<String, String> launch(String tradeNo) { return Map.of(); }
+    default Map<String, String> parseCallback(String body, String timestamp, String nonce, String signature) {
+        throw new IllegalStateException("当前渠道不支持校园签名回调");
+    }
     /** 回调验签 */
     boolean verifyCallback(Map<String, String> params);
 }

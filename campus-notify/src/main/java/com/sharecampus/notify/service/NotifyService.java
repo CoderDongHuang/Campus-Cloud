@@ -15,6 +15,7 @@ import java.util.List;
 public class NotifyService {
     private final MessageRecordMapper recordMapper;
     private final UserMessageMapper userMessageMapper;
+    private final NotificationChannel channel;
 
     @Transactional
     @RabbitListener(queues = MqConstants.NOTIFY_INBOX_QUEUE)
@@ -42,10 +43,12 @@ public class NotifyService {
         record.setEventKey(eventKey);
         record.setTenantId(AccessGuard.tenantId());
         record.setUserId(userId);
-        record.setType(sms ? "SMS_MOCK" : "INBOX");
+        record.setType(sms ? channel.type() : "INBOX");
         record.setTitle(title);
         record.setContent(parts[0]);
-        record.setStatus(1);
+        record.setStatus(sms && !"SMS_MOCK".equals(channel.type()) ? 0 : 1);
+        record.setAttempts(0);
+        if (sms && "SMS_MOCK".equals(channel.type())) record.setProviderReceipt(channel.send(record));
         record.setCreateTime(LocalDateTime.now());
         record.setUpdateTime(LocalDateTime.now());
         record.setIsDeleted(0);

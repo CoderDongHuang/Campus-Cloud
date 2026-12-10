@@ -13,6 +13,16 @@ async function load() {
   catch (error: any) { showFailToast(error.message) }
 }
 function edit(address?: any) { form.value = address ? { ...address } : { isDefault: 0 }; editing.value = true }
+async function fillSchoolDorm() {
+  try {
+    const profile = (await http.get('/user/school/profile')).data.data
+    if (!profile || profile.academicStatus !== 'ACTIVE' || !profile.buildingName || !profile.roomNumber) {
+      showFailToast('学校尚未同步有效宿舍')
+      return
+    }
+    form.value = { ...form.value, contactName: profile.realName, campusName: profile.campusName, buildingName: profile.buildingName, roomNumber: profile.roomNumber }
+  } catch (error: any) { showFailToast(error.message || '学校宿舍加载失败') }
+}
 async function save() {
   if (saving.value) return
   if (!form.value.contactName || !form.value.contactPhone || !form.value.buildingName || !form.value.roomNumber) { showFailToast('请填写联系人、手机号、楼栋和房间'); return }
@@ -43,6 +53,7 @@ onMounted(load)
     </van-cell-group>
     <van-empty v-if="!addresses.length" description="请新增服务地址" />
     <van-popup v-model:show="editing" position="bottom" round>
+      <van-button block native-type="button" @click="fillSchoolDorm">从学校宿舍填写</van-button>
       <van-form @submit="save"><van-field v-model="form.contactName" label="联系人" required /><van-field v-model="form.contactPhone" label="手机号" required /><van-field v-model="form.campusName" label="校区" /><van-field v-model="form.buildingName" label="楼栋" required /><van-field v-model="form.roomNumber" label="房间" required /><van-button block type="primary" native-type="submit" :loading="saving">保存</van-button></van-form>
     </van-popup>
   </div>

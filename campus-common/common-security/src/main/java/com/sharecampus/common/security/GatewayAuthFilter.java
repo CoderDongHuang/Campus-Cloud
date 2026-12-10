@@ -70,7 +70,7 @@ public class GatewayAuthFilter implements Filter {
         boolean adminPath = path.contains("/admin/") || path.endsWith("/admin");
         boolean workerPath = path.startsWith("/api/v1/order/worker/")
                 || path.startsWith("/api/v1/settlement/") && !adminPath;
-        if (!path.contains("/internal/") && (context == null || context.getUserId() == null
+        if (!path.contains("/internal/") && !path.equals("/api/v1/payment/campus/notify") && (context == null || context.getUserId() == null
                 || adminPath && !"ADMIN".equals(context.getUserType())
                 || workerPath && !"WORKER".equals(context.getUserType()))) {
             HttpServletResponse httpResponse = (HttpServletResponse) response;

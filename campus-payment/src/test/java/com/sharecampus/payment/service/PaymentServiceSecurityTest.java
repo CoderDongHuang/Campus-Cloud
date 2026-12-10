@@ -87,6 +87,8 @@ class PaymentServiceSecurityTest {
         PayOrder payOrder = new PayOrder();
         payOrder.setPayOrderNo("PAY-1");
         payOrder.setChannelTradeNo("TRADE-1");
+        payOrder.setChannel("wx");
+        when(paymentChannel.channelName()).thenReturn("wx");
         payOrder.setStatus("PAY_SUCCESS");
         payOrder.setAmount(new BigDecimal("10.00"));
         when(payOrderMapper.selectOne(any())).thenReturn(payOrder);
@@ -102,6 +104,8 @@ class PaymentServiceSecurityTest {
         PayOrder payOrder = new PayOrder();
         payOrder.setPayOrderNo("PAY-1");
         payOrder.setChannelTradeNo("TRADE-1");
+        payOrder.setChannel("wx");
+        when(paymentChannel.channelName()).thenReturn("wx");
         payOrder.setStatus("PAY_SUCCESS");
         payOrder.setAmount(new BigDecimal("10.00"));
         when(payOrderMapper.selectOne(any())).thenReturn(payOrder);

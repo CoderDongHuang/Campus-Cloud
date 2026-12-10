@@ -16,6 +16,19 @@ import java.util.List;
 public class NotifyController {
 
     private final NotifyService notifyService;
+    private final com.sharecampus.notify.service.NotificationDeliveryService delivery;
+
+    @GetMapping("/admin/deliveries")
+    public Result<List<MessageRecord>> deliveries(@RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size) {
+        return Result.success(delivery.list(page, size));
+    }
+
+    @PostMapping("/admin/deliveries/{id}/retry")
+    public Result<Void> retry(@PathVariable long id) {
+        delivery.retry(id);
+        return Result.success();
+    }
+
 
     @GetMapping("/messages")
     public Result<List<MessageRecord>> myMessages(@RequestHeader("X-User-Id") Long userId) {

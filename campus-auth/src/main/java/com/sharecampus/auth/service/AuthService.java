@@ -84,6 +84,14 @@ public class AuthService {
         return buildTokens(user);
     }
 
+    public Map<String, String> loginBySchool(String subject, long tenantId) {
+        SysUser user = userMapper.findForSchool(subject, tenantId);
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BizException(ErrorCode.UNAUTHORIZED.getCode(), "学校身份尚未绑定有效的本校账号");
+        }
+        return buildTokens(user);
+    }
+
     // ==================== 注册 ====================
 
     public void register(String phone, String password, String code, String userType) {

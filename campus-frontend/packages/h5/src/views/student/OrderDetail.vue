@@ -33,16 +33,23 @@ async function action(name: string) {
   if (busy.value) return
   busy.value = true
   try {
-    await showConfirmDialog({ title: '确认操作', message: name === 'pay' ? '将通过模拟渠道确认支付' : '确认执行此操作？' })
+    await showConfirmDialog({ title: '确认操作', message: name === 'pay' ? '确认继续支付订单？' : '确认执行此操作？' })
     if (name === 'pay') {
-      await http.post('/payment/pay', { orderId: order.value.orderId, orderNo: order.value.orderNo, amount: order.value.actualAmount })
+      const response = await http.post('/payment/pay', { orderId: order.value.orderId, orderNo: order.value.orderNo, amount: order.value.actualAmount })
+      if (response.data.data.channel === 'campus' && response.data.data.status === 'PAYING') {
+        const launch = await http.get('/payment/orders/' + order.value.orderNo + '/launch')
+        const checkoutUrl = launch.data.data.checkoutUrl
+        if (!checkoutUrl || new URL(checkoutUrl).protocol !== 'https:') throw new Error('校园支付跳转地址无效')
+        window.location.assign(checkoutUrl)
+        return
+      }
       // Payment events are durable and asynchronous. Refresh until the order receives confirmation.
       for (let attempt = 0; attempt < 5; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 1200))
         await load()
         if (order.value.status !== 'PENDING_PAY') break
       }
-      showSuccessToast(order.value.status === 'PENDING_PAY' ? '支付已记录，订单状态同步中' : '模拟支付成功')
+      showSuccessToast(order.value.status === 'PENDING_PAY' ? '支付已记录，订单状态同步中' : '支付成功')
     } else {
       const prefix = name === 'complete' ? '/order/worker/orders' : '/order/orders'
       await http.put(`${prefix}/${order.value.orderNo}/${name}`, { reason: '用户取消' })
@@ -78,7 +85,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <van-cell title="实付金额" :value="`¥${order.actualAmount ?? 0}`" /><van-cell title="预约时间" :value="order.appointmentTime" />
     </van-cell-group>
     <div class="actions">
-      <van-button v-if="!worker && order.status === 'PENDING_PAY'" type="primary" :loading="busy" @click="action('pay')">模拟支付</van-button>
+      <van-button v-if="!worker && order.status === 'PENDING_PAY'" type="primary" :loading="busy" @click="action('pay')">支付</van-button>
       <van-button v-if="!worker && order.status === 'PENDING_PAY'" :disabled="busy" @click="action('cancel')">取消订单</van-button>
       <van-button v-if="!worker && ['PENDING_ACCEPT','IN_PROGRESS','WAIT_CONFIRM'].includes(order.status)" :disabled="busy" @click="action('refund')">申请退款</van-button>
       <van-button v-if="!worker && order.status === 'WAIT_CONFIRM'" type="success" :loading="busy" @click="action('confirm')">验收通过</van-button>

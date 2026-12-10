@@ -50,3 +50,19 @@ CREATE TABLE IF NOT EXISTS worker_certification (
     KEY test_index_4 (user_id)
 );
 CREATE TABLE tenant_operation_guard (tenant_id BIGINT NOT NULL, operation_key VARCHAR(40) NOT NULL, PRIMARY KEY(tenant_id, operation_key));
+
+CREATE TABLE IF NOT EXISTS school_person_profile (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, user_id BIGINT NOT NULL,
+ external_subject VARCHAR(128) NOT NULL, person_no VARCHAR(50) NOT NULL,
+ real_name VARCHAR(100) NOT NULL, person_type VARCHAR(20) NOT NULL, academic_status VARCHAR(20) NOT NULL,
+ campus_name VARCHAR(100), building_name VARCHAR(100), room_number VARCHAR(50),
+ source_version BIGINT NOT NULL, source_hash VARCHAR(64) NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_school_person_user(tenant_id,user_id),
+ UNIQUE KEY uk_school_subject(tenant_id,external_subject), KEY idx_school_person_no(tenant_id,person_no)
+);
+CREATE TABLE IF NOT EXISTS school_sync_batch (
+ tenant_id BIGINT NOT NULL, nonce VARCHAR(100) NOT NULL, body_hash VARCHAR(64) NOT NULL,
+ accepted INT NOT NULL, create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(tenant_id,nonce)
+);

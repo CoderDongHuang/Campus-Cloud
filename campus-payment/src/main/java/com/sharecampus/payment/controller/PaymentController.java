@@ -39,6 +39,20 @@ public class PaymentController {
         return Result.success(paymentService.query(orderNo, com.sharecampus.common.security.AccessGuard.userId()));
     }
 
+    @GetMapping("/orders/{orderNo}/launch")
+    public Result<Map<String, String>> launch(@PathVariable String orderNo) {
+        return Result.success(paymentService.launch(orderNo));
+    }
+
+    @PostMapping("/campus/notify")
+    public Result<String> campusNotify(@RequestBody String body,
+            @RequestHeader("X-School-Timestamp") String timestamp,
+            @RequestHeader("X-School-Nonce") String nonce,
+            @RequestHeader("X-School-Signature") String signature) {
+        paymentService.handleCampusCallback(body, timestamp, nonce, signature);
+        return Result.success("OK");
+    }
+
     @PostMapping("/callback/{channel}")
     public Result<String> callback(@PathVariable String channel, @RequestBody Map<String, String> params) {
         paymentService.handleCallback(params.get("tradeNo"), params);
