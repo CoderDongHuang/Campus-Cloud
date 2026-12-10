@@ -360,12 +360,13 @@ class OrderFlowIntegrationTest {
 
     @Test void procurementContractsAreTenantScopedAndSnapshottedOnReceipt() {
         identity(10L, 3L, "ADMIN");
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         var material = maintenance.createMaterial("CONTRACT-FUSE", "合同测试材料", "个");
         var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
                 "CONTRACT-SUP", "合同供应商", "联系人", "13800138000", null, "ACTIVE"));
         var contract = procurement.saveContract(null, new MaintenanceProcurementService.ContractInput(
-                supplier.getId(), "CTR-2026-01", "维修材料年度合同", LocalDate.now().minusDays(1),
-                LocalDate.now().plusDays(30), 15, "验收入库后 15 天结算", "ACTIVE"));
+                supplier.getId(), "CTR-2026-01", "维修材料年度合同", today.minusDays(1),
+                today.plusDays(30), 15, "验收入库后 15 天结算", "ACTIVE"));
         var input = new MaintenanceProcurementService.PurchaseInput("contract-purchase-0001", supplier.getId(),
                 "合同采购", List.of(new MaintenanceProcurementService.PurchaseLine(material.getId(), 2, new BigDecimal("5.00"))), contract.getId());
         var purchase = procurement.create(input);
@@ -373,9 +374,9 @@ class OrderFlowIntegrationTest {
         assertEquals("CTR-2026-01", purchase.getContractNo());
         procurement.receive(purchase.getId());
         var received = procurement.detail(purchase.getId()).purchase();
-        assertEquals(LocalDate.now().plusDays(15), received.getPaymentDueOn());
+        assertEquals(today.plusDays(15), received.getPaymentDueOn());
         assertThrows(BizException.class, () -> procurement.saveContract(null, new MaintenanceProcurementService.ContractInput(
-                supplier.getId(), "CTR-2026-02", "无效合同", LocalDate.now().plusDays(2), LocalDate.now().plusDays(1),
+                supplier.getId(), "CTR-2026-02", "无效合同", today.plusDays(2), today.plusDays(1),
                 0, "日期错误", "ACTIVE")));
         identity(10L, 4L, "ADMIN");
         assertTrue(procurement.contracts(null, 1).getRecords().isEmpty());
