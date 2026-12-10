@@ -5,9 +5,27 @@ import http from '@shared/utils/request'
 
 const role = localStorage.getItem('userType') || 'STUDENT'
 const isWorker = computed(() => role === 'WORKER')
+function localDateAfterDays(days: number) {
+  const date = new Date()
+  date.setDate(date.getDate() + days)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
 const spaces = ref<any[]>([])
 const assets = ref<any[]>([])
 const requests = ref<any[]>([])
+const workerScheduling = ref<any>({ schedules: [], skills: [], areas: [], leaves: [] })
+const scheduleFrom = ref(localDateAfterDays(0))
+const scheduleUntil = ref(localDateAfterDays(180))
+const scheduleStart = ref('08:00')
+const scheduleEnd = ref('18:00')
+const skillCodes = ref('')
+const selectedAreas = ref<number[]>([])
+const leaveStart = ref('')
+const leaveEnd = ref('')
+const leaveReason = ref('')
+const weekdays = [{ day: 1, label: '周一' }, { day: 2, label: '周二' }, { day: 3, label: '周三' }, { day: 4, label: '周四' }, { day: 5, label: '周五' }, { day: 6, label: '周六' }, { day: 7, label: '周日' }]
+const selectedWeekdays = ref<number[]>([1, 2, 3, 4, 5])
 const materials = ref<any[]>([])
 const selectedMaterialId = ref('')
 const materialQuantity = ref(1)
@@ -28,14 +46,27 @@ const laborMinutes = ref(30)
 
 async function load() {
   try {
-    const [rows, spaceRows, materialRows] = await Promise.all([
+    const [rows, spaceRows, materialRows, workerRows] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
-      isWorker.value ? Promise.resolve(null) : http.get('/api/v1/order/maintenance/spaces'),
+      http.get('/api/v1/order/maintenance/spaces'),
       isWorker.value ? http.get('/api/v1/order/maintenance/materials') : Promise.resolve(null),
+      isWorker.value ? http.get('/api/v1/order/maintenance/worker/scheduling') : Promise.resolve(null),
     ])
     requests.value = rows.data.data || []
     if (spaceRows) spaces.value = spaceRows.data.data || []
     if (materialRows) materials.value = materialRows.data.data || []
+    if (workerRows) {
+      workerScheduling.value = workerRows.data.data
+      selectedAreas.value = workerScheduling.value.areas.map((area: any) => Number(area.spaceId))
+      skillCodes.value = workerScheduling.value.skills.map((skill: any) => skill.skillCode).join(', ')
+      if (workerScheduling.value.schedules.length) {
+        selectedWeekdays.value = Array.from(new Set<number>(workerScheduling.value.schedules.map((schedule: any) => Number(schedule.dayOfWeek))))
+        scheduleStart.value = workerScheduling.value.schedules[0].startTime.slice(0, 5)
+        scheduleEnd.value = workerScheduling.value.schedules[0].endTime.slice(0, 5)
+        scheduleFrom.value = workerScheduling.value.schedules[0].validFrom
+        scheduleUntil.value = workerScheduling.value.schedules[0].validUntil
+      }
+    }
   } catch (error: any) { showFailToast(error.message || '报修记录加载失败') }
 }
 
@@ -126,6 +157,47 @@ async function confirm(id: number, accepted: boolean) {
   finally { busy.value = false; await load() }
 }
 
+async function saveWorkerSchedule() {
+  if (!selectedWeekdays.value.length) return showFailToast('至少选择一个工作日')
+  busy.value = true
+  try {
+    const schedules = selectedWeekdays.value.map(dayOfWeek => ({ dayOfWeek, startTime: `${scheduleStart.value}:00`, endTime: `${scheduleEnd.value}:00`, validFrom: scheduleFrom.value, validUntil: scheduleUntil.value }))
+    await http.put('/api/v1/order/maintenance/worker/scheduling/weekly', schedules)
+    showSuccessToast('每周排班已保存')
+  } catch (error: any) { showFailToast(error.message || '排班保存失败') }
+  finally { busy.value = false; await load() }
+}
+
+async function saveWorkerSkills() {
+  busy.value = true
+  try {
+    const skills = skillCodes.value.split(',').map(code => code.trim()).filter(Boolean)
+    await http.put('/api/v1/order/maintenance/worker/scheduling/skills', { skills })
+    showSuccessToast('技能已提交审核')
+  } catch (error: any) { showFailToast(error.message || '技能提交失败') }
+  finally { busy.value = false; await load() }
+}
+
+async function saveWorkerAreas() {
+  if (!selectedAreas.value.length) return showFailToast('至少选择一个服务区域')
+  busy.value = true
+  try { await http.put('/api/v1/order/maintenance/worker/scheduling/areas', { spaceIds: selectedAreas.value }); showSuccessToast('服务区域已保存') }
+  catch (error: any) { showFailToast(error.message || '服务区域保存失败') }
+  finally { busy.value = false; await load() }
+}
+
+async function requestWorkerLeave() {
+  if (!leaveStart.value || !leaveEnd.value || !leaveReason.value.trim()) return showFailToast('请填写请假时段和原因')
+  busy.value = true
+  try {
+    await http.post('/api/v1/order/maintenance/worker/scheduling/leaves', {
+      startsAt: `${leaveStart.value}:00`, endsAt: `${leaveEnd.value}:00`, reason: leaveReason.value.trim(),
+    })
+    leaveReason.value = ''; showSuccessToast('请假申请已提交')
+  } catch (error: any) { showFailToast(error.message || '请假申请失败') }
+  finally { busy.value = false; await load() }
+}
+
 const statusText: Record<string, string> = {
   PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待模拟支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
   IN_PROGRESS: '维修中', WAIT_CONFIRM: '待验收', REWORK: '待返修', COMPLETED: '已完成',
@@ -152,6 +224,27 @@ onMounted(load)
     </van-form>
 
     <div v-if="isWorker" class="worker-evidence">
+      <van-cell title="我的排班、技能与服务区域" />
+      <van-cell-group inset>
+        <van-field label="工作日"><template #input><div class="weekday-options"><van-checkbox-group v-model="selectedWeekdays" direction="horizontal"><van-checkbox v-for="day in weekdays" :key="day.day" :name="day.day">{{ day.label }}</van-checkbox></van-checkbox-group></div></template></van-field>
+        <van-field v-model="scheduleStart" type="time" label="开始时间" />
+        <van-field v-model="scheduleEnd" type="time" label="结束时间" />
+        <van-field v-model="scheduleFrom" type="date" label="生效日期" />
+        <van-field v-model="scheduleUntil" type="date" label="结束日期" />
+        <van-button block size="small" type="primary" :loading="busy" @click="saveWorkerSchedule">保存每周排班</van-button>
+        <van-field v-model="skillCodes" label="技能编号" placeholder="例如 ELECTRICAL, PLUMBING" />
+        <van-button block size="small" @click="saveWorkerSkills">提交技能审核</van-button>
+        <van-field label="服务区域"><template #input><div class="area-options"><van-checkbox-group v-model="selectedAreas"><van-checkbox v-for="space in spaces" :key="space.id" :name="Number(space.id)">{{ space.name }} · {{ space.spaceCode }}</van-checkbox></van-checkbox-group></div></template></van-field>
+        <van-button block size="small" @click="saveWorkerAreas">保存服务区域</van-button>
+        <van-field v-model="leaveStart" type="datetime-local" label="请假开始" />
+        <van-field v-model="leaveEnd" type="datetime-local" label="请假结束" />
+        <van-field v-model="leaveReason" label="请假原因" maxlength="500" />
+        <van-button block size="small" type="warning" @click="requestWorkerLeave">提交请假申请</van-button>
+      </van-cell-group>
+      <van-cell title="排班与请假状态" />
+      <van-cell v-for="schedule in workerScheduling.schedules" :key="schedule.id" :title="`${weekdays[schedule.dayOfWeek - 1]?.label} ${schedule.startTime.slice(0, 5)}–${schedule.endTime.slice(0, 5)}`" :label="`${schedule.validFrom} 至 ${schedule.validUntil}`" />
+      <van-cell v-for="skill in workerScheduling.skills" :key="skill.id" :title="skill.skillCode" :label="`技能状态：${skill.status}`" />
+      <van-cell v-for="leave in workerScheduling.leaves" :key="leave.id" :title="leave.reason" :label="`${leave.startsAt} 至 ${leave.endsAt} · ${leave.status}`" />
       <van-field v-model="checkinNote" label="签到说明" /><div class="upload-row"><span>到场照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('checkinPhoto', item)" /></div>
       <van-field v-model="resultText" label="维修结果" /><div class="upload-row"><span>维修前照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('beforePhotos', item)" /></div>
       <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
@@ -186,5 +279,5 @@ onMounted(load)
 </template>
 
 <style scoped>
-.maintenance-page{min-height:100vh;background:#f7f8fa;padding-bottom:28px}.form-card{padding:12px 0}.submit{width:calc(100% - 32px);margin:14px auto}.worker-evidence{padding:8px 0;background:#fff}.upload-row{display:flex;align-items:center;gap:16px;padding:10px 16px;color:#323233;font-size:14px}.section-title{margin-top:14px;font-weight:600}.actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}.note{margin:16px;color:#7a7f87;font-size:12px;text-align:center}select{width:100%;border:0;background:transparent;color:#323233;padding:4px}
+.maintenance-page{min-height:100vh;background:#f7f8fa;padding-bottom:28px}.form-card{padding:12px 0}.submit{width:calc(100% - 32px);margin:14px auto}.worker-evidence{padding:8px 0;background:#fff}.upload-row{display:flex;align-items:center;gap:16px;padding:10px 16px;color:#323233;font-size:14px}.section-title{margin-top:14px;font-weight:600}.actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}.note{margin:16px;color:#7a7f87;font-size:12px;text-align:center}.weekday-options,.area-options{width:100%;max-height:180px;overflow:auto}.area-options :deep(.van-checkbox){margin:8px 0}select{width:100%;border:0;background:transparent;color:#323233;padding:4px}
 </style>

@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS maintenance_sla_policy (
 CREATE TABLE IF NOT EXISTS maintenance_request (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, request_no VARCHAR(32) NOT NULL,
  request_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, space_id BIGINT NOT NULL, asset_id BIGINT, worker_id BIGINT,
+ scheduled_start_at DATETIME, scheduled_end_at DATETIME, required_skill VARCHAR(64),
  title VARCHAR(120) NOT NULL, description VARCHAR(1000) NOT NULL, priority VARCHAR(20) NOT NULL,
  payer VARCHAR(20) NOT NULL DEFAULT 'SCHOOL', fee_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
  payment_status VARCHAR(20) NOT NULL DEFAULT 'NOT_REQUIRED', status VARCHAR(24) NOT NULL DEFAULT 'OPEN',
@@ -100,6 +101,35 @@ CREATE TABLE IF NOT EXISTS maintenance_log (
  action VARCHAR(32) NOT NULL, from_status VARCHAR(24), to_status VARCHAR(24), detail VARCHAR(1000),
  create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
  is_deleted TINYINT DEFAULT 0, KEY idx_maintenance_log(tenant_id,request_id,id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_worker_profile (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, worker_id BIGINT NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_maintenance_worker_profile(tenant_id,worker_id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_worker_schedule (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, worker_id BIGINT NOT NULL, day_of_week INT NOT NULL,
+ start_time TIME NOT NULL, end_time TIME NOT NULL, valid_from DATE NOT NULL, valid_until DATE NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, KEY idx_worker_schedule(tenant_id,worker_id,day_of_week)
+);
+CREATE TABLE IF NOT EXISTS maintenance_worker_skill (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, worker_id BIGINT NOT NULL, skill_code VARCHAR(64) NOT NULL,
+ status VARCHAR(20) NOT NULL, reviewed_by BIGINT, reviewed_at DATETIME, review_note VARCHAR(500),
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_worker_skill(tenant_id,worker_id,skill_code), KEY idx_worker_skill_review(tenant_id,status,id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_worker_area (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, worker_id BIGINT NOT NULL, space_id BIGINT NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_worker_area(tenant_id,worker_id,space_id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_worker_leave (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, worker_id BIGINT NOT NULL,
+ starts_at DATETIME NOT NULL, ends_at DATETIME NOT NULL, reason VARCHAR(500) NOT NULL, status VARCHAR(20) NOT NULL,
+ reviewed_by BIGINT, reviewed_at DATETIME, review_note VARCHAR(500),
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, KEY idx_worker_leave(tenant_id,worker_id,status,starts_at,ends_at), KEY idx_worker_leave_review(tenant_id,status,id)
 );
 CREATE TABLE IF NOT EXISTS maintenance_material (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, material_code VARCHAR(64) NOT NULL,

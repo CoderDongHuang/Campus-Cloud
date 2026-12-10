@@ -17,6 +17,9 @@ public class MaintenanceRequest extends BaseEntity {
     private Long spaceId;
     private Long assetId;
     private Long workerId;
+    private LocalDateTime scheduledStartAt;
+    private LocalDateTime scheduledEndAt;
+    private String requiredSkill;
     private String title;
     private String description;
     private String priority;

@@ -2,6 +2,7 @@ package com.sharecampus.order.service;
 import com.sharecampus.order.entity.*;
 import com.sharecampus.order.entity.Order;
 import com.sharecampus.order.mapper.*;
+import com.sharecampus.order.feign.UserOrderClient;
 import com.sharecampus.common.security.*;
 import com.sharecampus.common.core.exception.*;
 import com.sharecampus.common.core.model.Result;
@@ -35,7 +36,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MaintenancePaymentReminderJob.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceSchedulingService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MaintenancePaymentReminderJob.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -72,6 +73,8 @@ class OrderFlowIntegrationTest {
     @Autowired OrderService service;
     @Autowired AftercareService aftercare;
     @Autowired MaintenanceService maintenance;
+    @Autowired MaintenanceSchedulingService scheduling;
+    @Autowired UserOrderClient userOrderClient;
     @Autowired MaintenanceProcurementService procurement;
     @Autowired MaintenanceSlaJob maintenanceSlaJob;
     @Autowired MaintenanceRequestMapper maintenanceRequests;
@@ -215,6 +218,54 @@ class OrderFlowIntegrationTest {
         return maintenance.create(requestId, 101L, assetId, "设备故障", "设备无法正常运行", "NORMAL");
     }
 
+    private void assignMaintenanceForTest(Long requestId, Long workerId) {
+        identity(10L, 3L, "ADMIN");
+        when(userOrderClient.workerEligible(workerId)).thenReturn(Result.success());
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_worker_profile WHERE worker_id=?", Integer.class, workerId) == 0)
+            jdbc.update("INSERT INTO maintenance_worker_profile(id,tenant_id,worker_id) VALUES(9000001,3,?)", workerId);
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_worker_schedule WHERE worker_id=?", Integer.class, workerId) == 0)
+            for (int day = 1; day <= 7; day++)
+                jdbc.update("INSERT INTO maintenance_worker_schedule(id,tenant_id,worker_id,day_of_week,start_time,end_time,valid_from,valid_until) VALUES(?,?,?,?,?,?,?,?)",
+                        9000010L + day, 3L, workerId, day, java.sql.Time.valueOf("00:00:00"), java.sql.Time.valueOf("23:59:00"),
+                        LocalDate.now(), LocalDate.now().plusYears(1));
+        Long spaceId = jdbc.queryForObject("SELECT space_id FROM maintenance_request WHERE id=?", Long.class, requestId);
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_worker_area WHERE worker_id=? AND space_id=?", Integer.class, workerId, spaceId) == 0)
+            jdbc.update("INSERT INTO maintenance_worker_area(id,tenant_id,worker_id,space_id) VALUES(?,?,?,?)",
+                    9100000L + spaceId, 3L, workerId, spaceId);
+        int activeCount = jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_request WHERE worker_id=? AND status IN ('ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK') AND scheduled_start_at IS NOT NULL", Integer.class, workerId);
+        LocalDate day = LocalDate.now().plusDays(10 + activeCount / 6);
+        LocalDateTime startsAt = day.atTime(1 + activeCount % 6 * 3, 0);
+        maintenance.assignScheduled(requestId, workerId, startsAt, 60, null);
+    }
+
+    @Test void maintenanceSchedulingValidatesWorkerProfileAndLeave() {
+        seedMaintenanceAssets();
+        identity(9L, 3L, "WORKER");
+        when(userOrderClient.workerEligible(9L)).thenReturn(Result.success());
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var slots = java.util.stream.IntStream.rangeClosed(1, 7).mapToObj(day ->
+                new MaintenanceSchedulingService.ScheduleInput(day, java.time.LocalTime.of(8, 0),
+                        java.time.LocalTime.of(18, 0), today, today.plusMonths(6))).toList();
+        scheduling.saveMySchedules(slots);
+        scheduling.requestMySkills(List.of("ELECTRICAL"));
+        var detail = scheduling.myDetails();
+        assertEquals(7, detail.schedules().size());
+        assertEquals("PENDING", detail.skills().get(0).getStatus());
+        identity(10L, 3L, "ADMIN");
+        var skill = scheduling.decideSkill(detail.skills().get(0).getId(), true, "证书已核验");
+        assertEquals("VERIFIED", skill.getStatus());
+        identity(9L, 3L, "WORKER");
+        var leave = scheduling.requestMyLeave(new MaintenanceSchedulingService.LeaveInput(
+                today.plusDays(14).atTime(10, 0), today.plusDays(14).atTime(12, 0), "个人事务"));
+        identity(10L, 3L, "ADMIN");
+        leave = scheduling.decideLeave(leave.getId(), new MaintenanceSchedulingService.LeaveDecisionInput(true, "已安排替班"));
+        assertEquals("APPROVED", leave.getStatus());
+        identity(9L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> scheduling.saveMySchedules(List.of(
+                new MaintenanceSchedulingService.ScheduleInput(1, java.time.LocalTime.of(9, 0), java.time.LocalTime.of(12, 0), today, today.plusMonths(6)),
+                new MaintenanceSchedulingService.ScheduleInput(1, java.time.LocalTime.of(11, 0), java.time.LocalTime.of(13, 0), today, today.plusMonths(6)))));
+    }
+
     @Test void publicFacilityRepairIsSchoolFundedAndPrivateRepairUsesSimulatedPayment() {
         seedMaintenanceAssets();
         var publicRepair = createMaintenance("public-request-0001", 201L);
@@ -239,7 +290,7 @@ class OrderFlowIntegrationTest {
         seedMaintenanceAssets();
         var repair = createMaintenance("lifecycle-request-001", 201L);
         identity(10L, 3L, "ADMIN");
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(repair.getId());
         assertThrows(BizException.class, () -> maintenance.complete(repair.getId(), "done", "before.jpg", "after.jpg", 30));
@@ -249,7 +300,7 @@ class OrderFlowIntegrationTest {
         maintenance.confirm(repair.getId(), false, "仍有异常");
         assertEquals("REWORK", ((com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(repair.getId()).get("request")).getStatus());
         identity(10L, 3L, "ADMIN");
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(repair.getId());
         maintenance.checkin(repair.getId(), "二次到场", "checkin-2.jpg");
@@ -305,7 +356,7 @@ class OrderFlowIntegrationTest {
         maintenance.restockMaterial(material.getId(), stockOperation, 3, "期初入库");
         assertThrows(BizException.class, () -> maintenance.restockMaterial(material.getId(), stockOperation, 4, "重放参数不同"));
 
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(repair.getId());
         maintenance.checkin(repair.getId(), "到场", "checkin.jpg");
@@ -341,7 +392,7 @@ class OrderFlowIntegrationTest {
         assertThrows(BizException.class, () -> maintenance.materialCost(material.getId()));
 
         identity(10L, 3L, "ADMIN");
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(repair.getId());
         maintenance.checkin(repair.getId(), "到场", "cost.jpg");
@@ -391,8 +442,8 @@ class OrderFlowIntegrationTest {
         identity(10L, 3L, "ADMIN");
         var material = maintenance.createMaterial("WASHER-M8", "M8 垫片", "个");
         maintenance.restockMaterial(material.getId(), "material-race-stock-01", 1, "入库");
-        maintenance.assign(firstRepair.getId(), 9L);
-        maintenance.assign(secondRepair.getId(), 9L);
+        assignMaintenanceForTest(firstRepair.getId(), 9L);
+        assignMaintenanceForTest(secondRepair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(firstRepair.getId());
         maintenance.checkin(firstRepair.getId(), "到场", "one.jpg");
@@ -456,7 +507,7 @@ class OrderFlowIntegrationTest {
                     "material-invalid-stock-01", quantity, null));
         }
         maintenance.restockMaterial(material.getId(), "material-boundary-stock-01", 1, null);
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         assertThrows(BizException.class, () -> maintenance.consumeMaterial(repair.getId(),
                 "material-invalid-use-01", material.getId(), 1, null));
@@ -472,7 +523,7 @@ class OrderFlowIntegrationTest {
         identity(10L, 3L, "ADMIN");
         var material = maintenance.createMaterial("RETURN-FUSE", "退料测试保险丝", "个");
         maintenance.restockMaterial(material.getId(), "return-stock-operation-01", 3, "入库");
-        maintenance.assign(repair.getId(), 9L);
+        assignMaintenanceForTest(repair.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(repair.getId());
         maintenance.checkin(repair.getId(), "到场", "checkin.jpg");
@@ -550,7 +601,7 @@ class OrderFlowIntegrationTest {
         identity(7L, 3L, "STUDENT");
         var second = createMaintenance("return-second-request-01", 201L);
         identity(10L, 3L, "ADMIN");
-        maintenance.assign(second.getId(), 9L);
+        assignMaintenanceForTest(second.getId(), 9L);
         identity(9L, 3L, "WORKER");
         maintenance.accept(second.getId());
         maintenance.checkin(second.getId(), "到场", "second.jpg");

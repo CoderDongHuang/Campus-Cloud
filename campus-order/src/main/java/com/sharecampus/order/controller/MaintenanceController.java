@@ -4,9 +4,11 @@ import com.sharecampus.common.core.model.Result;
 import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.order.entity.*;
 import com.sharecampus.order.service.MaintenanceService;
+import com.sharecampus.order.service.MaintenanceSchedulingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -15,15 +17,17 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class MaintenanceController {
     private final MaintenanceService service;
+    private final MaintenanceSchedulingService scheduling;
     record CreateRequest(String requestId, Long spaceId, Long assetId, String title, String description, String priority) {}
     record QuoteRequest(BigDecimal amount) {}
-    record AssignRequest(Long workerId) {}
+    record AssignRequest(Long workerId, LocalDateTime scheduledStartAt, Integer durationMinutes, String requiredSkill) {}
     record CheckinRequest(String note, String photo) {}
     record CompleteRequest(String result, String beforePhotos, String afterPhotos, Integer laborMinutes) {}
     record ConfirmRequest(boolean accepted, String remark) {}
     record MaterialRequest(String materialCode, String name, String unit) {}
     record StockRequest(String operationId, Integer quantity, String note, BigDecimal unitCost) {}
     record ConsumeMaterialRequest(String operationId, Long materialId, Integer quantity, String note) {}
+    record SkillDecisionRequest(boolean approved, String note) {}
 
     @GetMapping("/materials")
     public Result<List<MaintenanceMaterial>> materials() {
@@ -134,8 +138,70 @@ public class MaintenanceController {
 
     @PutMapping("/admin/{id}/assign")
     public Result<Void> assign(@PathVariable Long id, @RequestBody AssignRequest request) {
-        service.assign(id, request.workerId());
+        service.assignScheduled(id, request.workerId(), request.scheduledStartAt(), request.durationMinutes(), request.requiredSkill());
         return Result.success();
+    }
+
+    @GetMapping("/worker/scheduling")
+    public Result<MaintenanceSchedulingService.WorkerDetail> workerScheduling() {
+        return Result.success(scheduling.myDetails());
+    }
+
+    @PutMapping("/worker/scheduling/weekly")
+    public Result<List<MaintenanceWorkerSchedule>> saveWorkerSchedules(@RequestBody List<MaintenanceSchedulingService.ScheduleInput> request) {
+        return Result.success(scheduling.saveMySchedules(request));
+    }
+
+    @PutMapping("/worker/scheduling/skills")
+    public Result<List<MaintenanceWorkerSkill>> requestWorkerSkills(@RequestBody MaintenanceSchedulingService.SkillsInput request) {
+        return Result.success(scheduling.requestMySkills(request.skills()));
+    }
+
+    @PutMapping("/worker/scheduling/areas")
+    public Result<List<MaintenanceWorkerArea>> saveWorkerAreas(@RequestBody MaintenanceSchedulingService.AreasInput request) {
+        return Result.success(scheduling.saveMyAreas(request.spaceIds()));
+    }
+
+    @PostMapping("/worker/scheduling/leaves")
+    public Result<MaintenanceWorkerLeave> requestWorkerLeave(@RequestBody MaintenanceSchedulingService.LeaveInput request) {
+        return Result.success(scheduling.requestMyLeave(request));
+    }
+
+    @GetMapping("/worker/scheduling/leaves")
+    public Result<List<MaintenanceWorkerLeave>> workerLeaves() {
+        return Result.success(scheduling.myLeaves());
+    }
+
+    @GetMapping("/admin/workers")
+    public Result<List<MaintenanceWorkerProfile>> workers() { return Result.success(scheduling.workers()); }
+
+    @GetMapping("/admin/workers/{workerId}/scheduling")
+    public Result<MaintenanceSchedulingService.WorkerDetail> workerDetails(@PathVariable Long workerId) {
+        return Result.success(scheduling.workerDetails(workerId));
+    }
+
+    @GetMapping("/admin/worker-skills/pending")
+    public Result<List<MaintenanceWorkerSkill>> pendingWorkerSkills() { return Result.success(scheduling.pendingSkills()); }
+
+    @PutMapping("/admin/worker-skills/{skillId}/decision")
+    public Result<MaintenanceWorkerSkill> decideWorkerSkill(@PathVariable Long skillId, @RequestBody SkillDecisionRequest request) {
+        return Result.success(scheduling.decideSkill(skillId, request.approved(), request.note()));
+    }
+
+    @GetMapping("/admin/worker-leaves/pending")
+    public Result<List<MaintenanceWorkerLeave>> pendingWorkerLeaves() { return Result.success(scheduling.pendingLeaves()); }
+
+    @PutMapping("/admin/worker-leaves/{leaveId}/decision")
+    public Result<MaintenanceWorkerLeave> decideWorkerLeave(@PathVariable Long leaveId,
+                                                             @RequestBody MaintenanceSchedulingService.LeaveDecisionInput request) {
+        return Result.success(scheduling.decideLeave(leaveId, request));
+    }
+
+    @GetMapping("/admin/{id}/candidates")
+    public Result<List<MaintenanceSchedulingService.WorkerCandidate>> assignmentCandidates(
+            @PathVariable Long id, @RequestParam LocalDateTime startsAt,
+            @RequestParam int durationMinutes, @RequestParam(required = false) String requiredSkill) {
+        return Result.success(scheduling.candidates(id, startsAt, durationMinutes, requiredSkill));
     }
 
     @PutMapping("/worker/{id}/accept")

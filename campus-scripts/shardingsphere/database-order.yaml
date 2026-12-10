@@ -196,6 +196,36 @@ rules:
           standard:
             shardingColumn: tenant_id
             shardingAlgorithmName: tenant-database
+      maintenance_worker_profile:
+        actualDataNodes: ds${0..3}.maintenance_worker_profile
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_worker_schedule:
+        actualDataNodes: ds${0..3}.maintenance_worker_schedule
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_worker_skill:
+        actualDataNodes: ds${0..3}.maintenance_worker_skill
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_worker_area:
+        actualDataNodes: ds${0..3}.maintenance_worker_area
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_worker_leave:
+        actualDataNodes: ds${0..3}.maintenance_worker_leave
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
     bindingTables:
       - t_order,t_order_snapshot
     shardingAlgorithms:
