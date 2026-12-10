@@ -8,6 +8,11 @@ const isWorker = computed(() => role === 'WORKER')
 const spaces = ref<any[]>([])
 const assets = ref<any[]>([])
 const requests = ref<any[]>([])
+const materials = ref<any[]>([])
+const selectedMaterialId = ref('')
+const materialQuantity = ref(1)
+const materialNote = ref('')
+const pendingMaterialOperations = new Map<string, string>()
 const selectedSpace = ref<number>()
 const selectedAsset = ref<number>()
 const title = ref('')
@@ -23,12 +28,14 @@ const laborMinutes = ref(30)
 
 async function load() {
   try {
-    const [rows, spaceRows] = await Promise.all([
+    const [rows, spaceRows, materialRows] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
       isWorker.value ? Promise.resolve(null) : http.get('/api/v1/order/maintenance/spaces'),
+      isWorker.value ? http.get('/api/v1/order/maintenance/materials') : Promise.resolve(null),
     ])
     requests.value = rows.data.data || []
     if (spaceRows) spaces.value = spaceRows.data.data || []
+    if (materialRows) materials.value = materialRows.data.data || []
   } catch (error: any) { showFailToast(error.message || '报修记录加载失败') }
 }
 
@@ -84,6 +91,25 @@ async function workerAction(id: number, operation: 'accept' | 'checkin' | 'compl
   finally { busy.value = false; await load() }
 }
 
+async function consumeMaterial(requestId: number) {
+  if (!selectedMaterialId.value || !Number.isInteger(materialQuantity.value) || materialQuantity.value < 1)
+    return showFailToast('请选择材料并填写正整数数量')
+  busy.value = true
+  try {
+    const retryKey = JSON.stringify([requestId, selectedMaterialId.value, materialQuantity.value, materialNote.value])
+    const operationId = pendingMaterialOperations.get(retryKey) || crypto.randomUUID()
+    pendingMaterialOperations.set(retryKey, operationId)
+    await http.post(`/api/v1/order/maintenance/worker/${requestId}/materials`, {
+      operationId, materialId: selectedMaterialId.value,
+      quantity: materialQuantity.value, note: materialNote.value,
+    })
+    pendingMaterialOperations.delete(retryKey)
+    showSuccessToast('材料领用已登记')
+    materialNote.value = ''
+  } catch (error: any) { showFailToast(error.message || '材料领用失败') }
+  finally { busy.value = false; await load() }
+}
+
 async function simulatePayment(id: number) {
   busy.value = true
   try { await http.put(`/api/v1/order/maintenance/${id}/simulate-payment`); showSuccessToast('模拟支付成功') }
@@ -128,6 +154,9 @@ onMounted(load)
       <van-field v-model="resultText" label="维修结果" /><div class="upload-row"><span>维修前照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('beforePhotos', item)" /></div>
       <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
       <van-field v-model.number="laborMinutes" type="number" label="工时（分钟）" />
+      <van-field label="材料"><template #input><select v-model="selectedMaterialId"><option value="">选择维修材料</option><option v-for="material in materials" :key="material.id" :value="material.id">{{ material.name }} · 库存 {{ material.stockQuantity }} {{ material.unit }}</option></select></template></van-field>
+      <van-field v-model.number="materialQuantity" type="number" label="领用数量" />
+      <van-field v-model="materialNote" label="材料说明" maxlength="500" placeholder="可选" />
     </div>
 
     <van-cell title="报修记录" class="section-title" />
@@ -138,6 +167,7 @@ onMounted(load)
           <template v-if="isWorker">
             <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
             <van-button v-if="request.status === 'ACCEPTED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'checkin')">到场签到</van-button>
+            <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="warning" :disabled="busy" @click="consumeMaterial(request.id)">登记材料领用</van-button>
             <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="success" :disabled="busy" @click="workerAction(request.id, 'complete')">提交完工</van-button>
           </template>
           <template v-else>

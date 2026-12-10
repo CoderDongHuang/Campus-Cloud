@@ -21,6 +21,36 @@ public class MaintenanceController {
     record CheckinRequest(String note, String photo) {}
     record CompleteRequest(String result, String beforePhotos, String afterPhotos, Integer laborMinutes) {}
     record ConfirmRequest(boolean accepted, String remark) {}
+    record MaterialRequest(String materialCode, String name, String unit) {}
+    record StockRequest(String operationId, Integer quantity, String note) {}
+    record ConsumeMaterialRequest(String operationId, Long materialId, Integer quantity, String note) {}
+
+    @GetMapping("/materials")
+    public Result<List<MaintenanceMaterial>> materials() {
+        return Result.success(service.materials());
+    }
+
+    @PostMapping("/admin/materials")
+    public Result<MaintenanceMaterial> createMaterial(@RequestBody MaterialRequest request) {
+        return Result.success(service.createMaterial(request.materialCode(), request.name(), request.unit()));
+    }
+
+    @GetMapping("/admin/materials/{id}/history")
+    public Result<List<MaintenanceMaterialLog>> materialHistory(@PathVariable Long id,
+                                                               @RequestParam(defaultValue = "1") int page) {
+        return Result.success(service.materialHistory(id, page));
+    }
+
+    @PutMapping("/admin/materials/{id}/stock")
+    public Result<MaintenanceMaterial> restockMaterial(@PathVariable Long id, @RequestBody StockRequest request) {
+        return Result.success(service.restockMaterial(id, request.operationId(), request.quantity(), request.note()));
+    }
+
+    @PostMapping("/worker/{id}/materials")
+    public Result<MaintenanceMaterial> consumeMaterial(@PathVariable Long id, @RequestBody ConsumeMaterialRequest request) {
+        return Result.success(service.consumeMaterial(id, request.operationId(), request.materialId(),
+                request.quantity(), request.note()));
+    }
 
     @GetMapping("/spaces")
     public Result<List<MaintenanceSpace>> spaces(@RequestParam(required = false) Long parentId) {

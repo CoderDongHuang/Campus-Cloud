@@ -19,6 +19,7 @@ const aftercareLogs = []
 const maintenanceSpaces = [{ id: '101', spaceCode: 'BLD-A', name: '一号宿舍楼', spaceType: 'BUILDING' }]
 const maintenanceAssets = [{ id: '201', spaceId: '101', assetCode: 'PUB-1', name: '公共热水器', category: '热水设备', publicFacility: true, status: 'ACTIVE' }]
 const maintenancePolicies = [{ id: '301', priority: 'NORMAL', responseMinutes: 60, arrivalMinutes: 180, resolutionMinutes: 1440 }]
+let maintenanceMaterials = []
 let maintenanceRequest = null
 
 async function context(browser, role = 'STUDENT') {
@@ -61,6 +62,21 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/spaces') return respond(maintenanceSpaces)
     if (path === '/order/maintenance/assets') return respond(maintenanceAssets)
     if (path === '/order/maintenance/admin/sla') return respond(maintenancePolicies)
+    if (path === '/order/maintenance/materials' && method === 'GET') return respond(maintenanceMaterials)
+    if (path === '/order/maintenance/admin/materials' && method === 'POST') {
+      maintenanceMaterials.push({ ...body, id: '601', stockQuantity: 0, status: 'ACTIVE' })
+      return respond(maintenanceMaterials.at(-1))
+    }
+    if (path === '/order/maintenance/admin/materials/601/stock' && method === 'PUT') {
+      assert.match(body.operationId, /^[\da-f-]{36}$/)
+      maintenanceMaterials[0].stockQuantity += body.quantity
+      return respond(maintenanceMaterials[0])
+    }
+    if (path === '/order/maintenance/worker/501/materials' && method === 'POST') {
+      assert.match(body.operationId, /^[\da-f-]{36}$/)
+      maintenanceMaterials[0].stockQuantity -= body.quantity
+      return respond(maintenanceMaterials[0])
+    }
     if (path === '/file/upload' && method === 'POST') return respond(`https://files.example/evidence-${calls.length}.jpg`)
     if (path === '/order/maintenance' && method === 'POST') {
       maintenanceRequest = { ...body, id: '501', requestNo: 'MNT-UI', userId: '7', payer: 'SCHOOL', feeAmount: '0.00', paymentStatus: 'NOT_REQUIRED', status: 'OPEN', priority: body.priority, slaState: 'ON_TRACK', escalationLevel: 0 }
@@ -273,6 +289,15 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       const operations = await adminContext.newPage()
       operations.on('pageerror', error => failures.push(error.message))
       await operations.goto(`${admin}/maintenance`)
+      await operations.getByLabel('材料编号').fill('FUSE-10A')
+      await operations.getByLabel('材料名称').fill('10A 保险丝')
+      await operations.getByLabel('单位').fill('个')
+      await operations.getByRole('button', { name: '新增材料' }).click()
+      await operations.getByText('FUSE-10A', { exact: true }).waitFor()
+      await operations.getByRole('button', { name: '补库', exact: true }).click()
+      await operations.locator('.el-message-box input').fill('3')
+      await operations.getByRole('button', { name: '确定', exact: true }).click()
+      await operations.getByText('3', { exact: true }).waitFor()
       await operations.getByRole('button', { name: '检查 SLA 超时' }).click()
       await operations.getByRole('button', { name: '派单', exact: true }).click()
       await operations.locator('.el-message-box input').fill('9')
@@ -291,6 +316,10 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       }
       await task.getByRole('button', { name: '响应', exact: true }).click()
       await task.getByRole('button', { name: '到场签到', exact: true }).click()
+      await task.locator('.worker-evidence select').selectOption('601')
+      await task.getByLabel('领用数量').fill('2')
+      await task.getByRole('button', { name: '登记材料领用', exact: true }).click()
+      assert.equal(maintenanceMaterials[0].stockQuantity, 1)
       await task.getByRole('button', { name: '提交完工', exact: true }).click()
       await task.getByText('待验收', { exact: false }).waitFor()
       await page.reload()

@@ -7,24 +7,30 @@ const requests = ref<any[]>([])
 const spaces = ref<any[]>([])
 const assets = ref<any[]>([])
 const policies = ref<any[]>([])
+const materials = ref<any[]>([])
+const materialHistory = ref<any[] | null>(null)
+const pendingStockOperations = new Map<string, string>()
 const history = ref<any[] | null>(null)
 const spaceForm = ref({ parentId: undefined as number | undefined, spaceType: 'BUILDING', spaceCode: '', name: '', locationDesc: '' })
 const assetForm = ref({ spaceId: undefined as number | undefined, assetCode: '', name: '', category: '', publicFacility: true })
+const materialForm = ref({ materialCode: '', name: '', unit: '' })
 const loading = ref(false)
 
 async function load() {
   loading.value = true
   try {
-    const [requestResponse, spaceResponse, assetResponse, policyResponse] = await Promise.all([
+    const [requestResponse, spaceResponse, assetResponse, policyResponse, materialResponse] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
       http.get('/api/v1/order/maintenance/spaces'),
       http.get('/api/v1/order/maintenance/assets'),
       http.get('/api/v1/order/maintenance/admin/sla'),
+      http.get('/api/v1/order/maintenance/materials'),
     ])
     requests.value = requestResponse.data.data || []
     spaces.value = spaceResponse.data.data || []
     assets.value = assetResponse.data.data || []
     policies.value = policyResponse.data.data || []
+    materials.value = materialResponse.data.data || []
   } catch (error: any) { ElMessage.error(error.message || '校园维修数据加载失败') }
   finally { loading.value = false }
 }
@@ -43,6 +49,37 @@ async function saveAsset() {
     assetForm.value = { spaceId: undefined, assetCode: '', name: '', category: '', publicFacility: true }
     ElMessage.success('设备已保存'); await load()
   } catch (error: any) { ElMessage.error(error.message || '设备保存失败') }
+}
+
+async function saveMaterial() {
+  try {
+    await http.post('/api/v1/order/maintenance/admin/materials', materialForm.value)
+    materialForm.value = { materialCode: '', name: '', unit: '' }
+    ElMessage.success('材料已建档'); await load()
+  } catch (error: any) { ElMessage.error(error.message || '材料建档失败') }
+}
+
+async function restockMaterial(material: any) {
+  try {
+    const answer = await ElMessageBox.prompt(`输入补库数量，单位为 ${material.unit}`, `补充 ${material.name}`, {
+      inputPattern: /^[1-9]\d{0,4}$/, inputErrorMessage: '请输入 1 至 10000 的整数',
+    })
+    const quantity = Number(answer.value)
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000) return ElMessage.error('请输入 1 至 10000 的整数')
+    const retryKey = `${material.id}:${quantity}`
+    const operationId = pendingStockOperations.get(retryKey) || crypto.randomUUID()
+    pendingStockOperations.set(retryKey, operationId)
+    await http.put(`/api/v1/order/maintenance/admin/materials/${material.id}/stock`, {
+      operationId, quantity, note: '管理端补库',
+    })
+    pendingStockOperations.delete(retryKey)
+    ElMessage.success('库存已增加'); await load()
+  } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
+}
+
+async function loadMaterialHistory(id: string) {
+  try { materialHistory.value = (await http.get(`/api/v1/order/maintenance/admin/materials/${id}/history`)).data.data || [] }
+  catch (error: any) { ElMessage.error(error.message || '材料流水加载失败') }
 }
 
 async function savePolicy(policy: any) {
@@ -112,6 +149,21 @@ onMounted(load)
         </el-form>
       </el-card>
     </div>
+    <el-card header="维修材料库存" class="section">
+      <el-form inline :model="materialForm">
+        <el-form-item label="材料编号"><el-input v-model="materialForm.materialCode" maxlength="64" /></el-form-item>
+        <el-form-item label="材料名称"><el-input v-model="materialForm.name" maxlength="120" /></el-form-item>
+        <el-form-item label="单位"><el-input v-model="materialForm.unit" maxlength="20" placeholder="个、米、盒" /></el-form-item>
+        <el-button type="primary" @click="saveMaterial">新增材料</el-button>
+      </el-form>
+      <el-table :data="materials">
+        <el-table-column prop="materialCode" label="编号" />
+        <el-table-column prop="name" label="材料" />
+        <el-table-column prop="unit" label="单位" width="90" />
+        <el-table-column prop="stockQuantity" label="现有库存" width="120" />
+        <el-table-column label="操作" width="180"><template #default="{row}"><el-button link type="primary" @click="restockMaterial(row)">补库</el-button><el-button link type="primary" @click="loadMaterialHistory(row.id)">材料流水</el-button></template></el-table-column>
+      </el-table>
+    </el-card>
     <el-card header="响应时限（分钟）" class="section">
       <el-table :data="policies">
         <el-table-column prop="priority" label="优先级" width="130"/>
@@ -142,6 +194,16 @@ onMounted(load)
       <el-table :data="assets" style="margin-top:16px"><el-table-column prop="assetCode" label="资产编号"/><el-table-column prop="name" label="设备"/><el-table-column prop="category" label="类别"/><el-table-column label="费用规则"><template #default="{row}">{{ row.publicFacility ? '学校承担' : '校方报价' }}</template></el-table-column><el-table-column label="历史"><template #default="{row}"><el-button link type="primary" @click="loadHistory(row.id)">维修记录</el-button></template></el-table-column></el-table>
     </el-card>
     <el-dialog :model-value="history !== null" title="设备维修历史" @close="history = null"><el-table :data="history || []"><el-table-column prop="requestNo" label="报修单号"/><el-table-column prop="title" label="故障"/><el-table-column prop="status" label="状态"/><el-table-column prop="resolvedAt" label="完工时间"/></el-table></el-dialog>
+    <el-dialog :model-value="materialHistory !== null" title="材料出入库流水（最近 20 条）" @close="materialHistory = null">
+      <el-table :data="materialHistory || []">
+        <el-table-column label="操作"><template #default="{row}">{{ row.action === 'STOCK_IN' ? '补库' : '工单领用' }}</template></el-table-column>
+        <el-table-column prop="quantity" label="数量" />
+        <el-table-column prop="requestId" label="维修工单编号" />
+        <el-table-column prop="actorId" label="操作人" />
+        <el-table-column prop="note" label="说明" />
+        <el-table-column prop="createTime" label="时间" />
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 

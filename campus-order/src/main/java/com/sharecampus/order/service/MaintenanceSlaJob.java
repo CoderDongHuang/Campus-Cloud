@@ -16,7 +16,7 @@ public class MaintenanceSlaJob {
 
     @Scheduled(fixedDelayString = "${campus.maintenance.sla-scan-delay-ms:60000}")
     public void scanOverdueRequests() {
-        for (var request : requests.overdueSlaAcrossTenants()) {
+        for (var request : requests.overdueSlaAcrossTenants(java.time.LocalDateTime.now())) {
             MqMessage context = MqMessage.of("maintenance.sla", request.getId().toString());
             context.setTenantId(request.getTenantId());
             try {
