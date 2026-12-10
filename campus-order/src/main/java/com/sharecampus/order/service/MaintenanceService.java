@@ -222,7 +222,7 @@ public class MaintenanceService {
         return Map.of("request", request, "logs", logs.selectList(new LambdaQueryWrapper<MaintenanceLog>()
                 .eq(MaintenanceLog::getRequestId, id).orderByAsc(MaintenanceLog::getId)),
                 "materials", materialLogs.selectList(new LambdaQueryWrapper<MaintenanceMaterialLog>()
-                        .eq(MaintenanceMaterialLog::getRequestId, id).eq(MaintenanceMaterialLog::getAction, "CONSUME")
+                        .eq(MaintenanceMaterialLog::getRequestId, id)
                         .orderByAsc(MaintenanceMaterialLog::getId)));
     }
 
@@ -304,6 +304,42 @@ public class MaintenanceService {
         materials.updateById(material);
         log(request, "MATERIAL_CONSUME", request.getStatus(), request.getStatus(),
                 "领用材料 " + material.getMaterialCode() + "，数量=" + quantity + " " + material.getUnit());
+        return material;
+    }
+
+    @Transactional
+    public MaintenanceMaterial returnMaterial(Long requestId, String operationId, Long materialId,
+                                              Integer quantity, String note) {
+        AccessGuard.requireRole("WORKER");
+        validateMaterialOperation(operationId, quantity, note);
+        MaintenanceRequest request = lockRequest(requestId);
+        requireWorker(request);
+        MaintenanceMaterial material = lockMaterial(materialId);
+        MaintenanceMaterialLog existing = findMaterialOperation(operationId);
+        if (existing != null) {
+            requireSameOperation(existing, materialId, requestId, "RETURN", quantity, note);
+            return material;
+        }
+        requireStatus(request, "IN_PROGRESS", "WAIT_CONFIRM");
+        // 锁定读取确保 MySQL 可重复读事务取得等待行锁后最新的领退料余额。
+        List<MaintenanceMaterialLog> history = materialLogs.selectList(new LambdaQueryWrapper<MaintenanceMaterialLog>()
+                .eq(MaintenanceMaterialLog::getRequestId, requestId)
+                .eq(MaintenanceMaterialLog::getMaterialId, materialId).last("FOR UPDATE"));
+        long remaining = history.stream().mapToLong(entry -> switch (entry.getAction()) {
+            case "CONSUME" -> entry.getQuantity().longValue();
+            case "RETURN" -> -entry.getQuantity().longValue();
+            default -> 0L;
+        }).sum();
+        if (quantity > remaining)
+            throw new BizException(ErrorCode.PARAM_ERROR, "退回数量不能超过该工单材料的剩余领用量");
+        if (material.getStockQuantity() > Integer.MAX_VALUE - quantity)
+            throw new BizException(ErrorCode.PARAM_ERROR, "退回后材料库存超出上限");
+
+        saveMaterialLog(operationId, materialId, requestId, "RETURN", quantity, note);
+        material.setStockQuantity(material.getStockQuantity() + quantity);
+        materials.updateById(material);
+        log(request, "MATERIAL_RETURN", request.getStatus(), request.getStatus(),
+                "退回材料 " + material.getMaterialCode() + "，数量=" + quantity + " " + material.getUnit());
         return material;
     }
 

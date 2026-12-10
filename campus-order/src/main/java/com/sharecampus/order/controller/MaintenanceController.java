@@ -52,6 +52,12 @@ public class MaintenanceController {
                 request.quantity(), request.note()));
     }
 
+    @PostMapping("/worker/{id}/materials/return")
+    public Result<MaintenanceMaterial> returnMaterial(@PathVariable Long id, @RequestBody ConsumeMaterialRequest request) {
+        return Result.success(service.returnMaterial(id, request.operationId(), request.materialId(),
+                request.quantity(), request.note()));
+    }
+
     @GetMapping("/spaces")
     public Result<List<MaintenanceSpace>> spaces(@RequestParam(required = false) Long parentId) {
         return Result.success(service.spaces(parentId));

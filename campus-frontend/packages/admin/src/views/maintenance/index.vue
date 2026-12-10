@@ -196,7 +196,7 @@ onMounted(load)
     <el-dialog :model-value="history !== null" title="设备维修历史" @close="history = null"><el-table :data="history || []"><el-table-column prop="requestNo" label="报修单号"/><el-table-column prop="title" label="故障"/><el-table-column prop="status" label="状态"/><el-table-column prop="resolvedAt" label="完工时间"/></el-table></el-dialog>
     <el-dialog :model-value="materialHistory !== null" title="材料出入库流水（最近 20 条）" @close="materialHistory = null">
       <el-table :data="materialHistory || []">
-        <el-table-column label="操作"><template #default="{row}">{{ row.action === 'STOCK_IN' ? '补库' : '工单领用' }}</template></el-table-column>
+        <el-table-column label="操作"><template #default="{row}">{{ ({ STOCK_IN: '补库', CONSUME: '工单领用', RETURN: '工单退料' } as Record<string, string>)[row.action] || row.action }}</template></el-table-column>
         <el-table-column prop="quantity" label="数量" />
         <el-table-column prop="requestId" label="维修工单编号" />
         <el-table-column prop="actorId" label="操作人" />

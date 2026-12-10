@@ -91,22 +91,24 @@ async function workerAction(id: number, operation: 'accept' | 'checkin' | 'compl
   finally { busy.value = false; await load() }
 }
 
-async function consumeMaterial(requestId: number) {
-  if (!selectedMaterialId.value || !Number.isInteger(materialQuantity.value) || materialQuantity.value < 1)
-    return showFailToast('请选择材料并填写正整数数量')
+async function recordMaterial(requestId: number, action: 'consume' | 'return') {
+  if (!selectedMaterialId.value || !Number.isInteger(materialQuantity.value) || materialQuantity.value < 1 || materialQuantity.value > 10000)
+    return showFailToast('请选择材料并填写 1 至 10000 的整数数量')
+  const actionText = action === 'return' ? '退回' : '领用'
   busy.value = true
   try {
-    const retryKey = JSON.stringify([requestId, selectedMaterialId.value, materialQuantity.value, materialNote.value])
+    const retryKey = JSON.stringify([action, requestId, selectedMaterialId.value, materialQuantity.value, materialNote.value])
     const operationId = pendingMaterialOperations.get(retryKey) || crypto.randomUUID()
     pendingMaterialOperations.set(retryKey, operationId)
-    await http.post(`/api/v1/order/maintenance/worker/${requestId}/materials`, {
+    const suffix = action === 'return' ? '/return' : ''
+    await http.post(`/api/v1/order/maintenance/worker/${requestId}/materials${suffix}`, {
       operationId, materialId: selectedMaterialId.value,
       quantity: materialQuantity.value, note: materialNote.value,
     })
     pendingMaterialOperations.delete(retryKey)
-    showSuccessToast('材料领用已登记')
+    showSuccessToast(`材料${actionText}已登记`)
     materialNote.value = ''
-  } catch (error: any) { showFailToast(error.message || '材料领用失败') }
+  } catch (error: any) { showFailToast(error.message || `材料${actionText}失败`) }
   finally { busy.value = false; await load() }
 }
 
@@ -155,7 +157,7 @@ onMounted(load)
       <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
       <van-field v-model.number="laborMinutes" type="number" label="工时（分钟）" />
       <van-field label="材料"><template #input><select v-model="selectedMaterialId"><option value="">选择维修材料</option><option v-for="material in materials" :key="material.id" :value="material.id">{{ material.name }} · 库存 {{ material.stockQuantity }} {{ material.unit }}</option></select></template></van-field>
-      <van-field v-model.number="materialQuantity" type="number" label="领用数量" />
+      <van-field v-model.number="materialQuantity" type="number" label="材料数量" />
       <van-field v-model="materialNote" label="材料说明" maxlength="500" placeholder="可选" />
     </div>
 
@@ -167,7 +169,8 @@ onMounted(load)
           <template v-if="isWorker">
             <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
             <van-button v-if="request.status === 'ACCEPTED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'checkin')">到场签到</van-button>
-            <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="warning" :disabled="busy" @click="consumeMaterial(request.id)">登记材料领用</van-button>
+            <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="warning" :disabled="busy" @click="recordMaterial(request.id, 'consume')">登记材料领用</van-button>
+            <van-button v-if="['IN_PROGRESS', 'WAIT_CONFIRM'].includes(request.status)" size="small" type="default" :disabled="busy" @click="recordMaterial(request.id, 'return')">登记材料退回</van-button>
             <van-button v-if="request.status === 'IN_PROGRESS'" size="small" type="success" :disabled="busy" @click="workerAction(request.id, 'complete')">提交完工</van-button>
           </template>
           <template v-else>
