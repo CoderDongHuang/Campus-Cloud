@@ -166,6 +166,36 @@ rules:
           standard:
             shardingColumn: tenant_id
             shardingAlgorithmName: tenant-database
+      maintenance_payment_application:
+        actualDataNodes: ds${0..3}.maintenance_payment_application
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_payment_reversal:
+        actualDataNodes: ds${0..3}.maintenance_payment_reversal
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_payment_reminder:
+        actualDataNodes: ds${0..3}.maintenance_payment_reminder
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_supplier_statement:
+        actualDataNodes: ds${0..3}.maintenance_supplier_statement
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_supplier_statement_line:
+        actualDataNodes: ds${0..3}.maintenance_supplier_statement_line
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
     bindingTables:
       - t_order,t_order_snapshot
     shardingAlgorithms:

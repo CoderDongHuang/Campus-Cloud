@@ -38,6 +38,7 @@ public class MaintenancePurchase extends BaseEntity {
 
     public String getPaymentStatus() {
         if (!"RECEIVED".equals(status)) return null;
+        if (paidAmount == null) paidAmount = BigDecimal.ZERO;
         if (paidAmount.compareTo(totalAmount) == 0) return "PAID";
         return paidAmount.signum() == 0 ? "UNPAID" : "PARTIAL";
     }

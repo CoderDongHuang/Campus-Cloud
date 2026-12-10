@@ -31,6 +31,7 @@ const purchaseRequests = new Map()
 let losePurchaseResponse = true
 const purchasePaymentRequests = new Map()
 const purchasePayments = []
+const purchasePaymentApplications = []
 let losePaymentResponse = true
 let reconciliationPurchases = []
 let failReconciliation = false
@@ -185,7 +186,9 @@ async function context(browser, role = 'STUDENT') {
     }
     if (/^\/order\/maintenance\/admin\/purchases\/\d+$/.test(path) && method === 'GET') {
       const detail = purchaseDetails.get(path.split('/').pop())
-      return respond({ ...detail, payments: detail.purchase.id === '801' ? purchasePayments : [], remainingAmount: (Number(detail.purchase.totalAmount) - Number(detail.purchase.paidAmount)).toFixed(2) })
+      return respond({ ...detail, payments: detail.purchase.id === '801' ? purchasePayments : [],
+        paymentApplications: purchasePaymentApplications, paymentReversals: [],
+        remainingAmount: (Number(detail.purchase.totalAmount) - Number(detail.purchase.paidAmount)).toFixed(2) })
     }
     if (path === '/order/maintenance/admin/purchases/803/receipts' && method === 'POST') {
       const previous = receiptRequests.get(body.requestId)
@@ -213,26 +216,48 @@ async function context(browser, role = 'STUDENT') {
       }
       return respond(detail.purchase)
     }
-    if (path === '/order/maintenance/admin/purchases/801/payments' && method === 'POST') {
+    if (path === '/order/maintenance/admin/payment-applications' && method === 'GET') {
+      return respond({ records: purchasePaymentApplications, total: purchasePaymentApplications.length, current: 1, size: 20 })
+    }
+    if (path === '/order/maintenance/admin/payment-reversals' && method === 'GET') {
+      return respond({ records: [], total: 0, current: 1, size: 20 })
+    }
+    if (path === '/order/maintenance/admin/payment-reminders' && method === 'GET') return respond([])
+    if (path === '/order/maintenance/admin/purchases/801/payment-applications' && method === 'POST') {
       assert.match(body.requestId, /^[\da-f-]{36}$/)
       const existing = purchasePaymentRequests.get(body.requestId)
       if (existing) {
         assert.deepEqual(existing.body, body)
-        return respond(existing.payment)
+        return respond(existing.application)
       }
-      const purchase = maintenancePurchases[0]
-      const paid = Number(purchase.paidAmount) + Number(body.amount)
-      if (paid > Number(purchase.totalAmount)) return respond(null, 400, 400)
-      const payment = { ...body, id: String(901 + purchasePayments.length), recorderId: '7', createTime: '2026-12-11 10:00' }
-      purchasePayments.push(payment)
-      purchasePaymentRequests.set(body.requestId, { body, payment })
-      purchase.paidAmount = paid.toFixed(2)
-      purchase.paymentStatus = paid === Number(purchase.totalAmount) ? 'PAID' : 'PARTIAL'
+      const application = { ...body, id: String(951 + purchasePaymentApplications.length), purchaseId: '801', applicantId: '7', status: 'PENDING_APPROVAL' }
+      purchasePaymentApplications.push(application)
+      purchasePaymentRequests.set(body.requestId, { body, application })
       if (losePaymentResponse) {
         losePaymentResponse = false
         return respond(null, 500, 500)
       }
-      return respond(payment)
+      return respond(application)
+    }
+    if (/^\/order\/maintenance\/admin\/payment-applications\/\d+\/decision$/.test(path) && method === 'PUT') {
+      const application = purchasePaymentApplications.find(row => row.id === path.split('/')[5])
+      application.status = body.approved ? 'APPROVED' : 'REJECTED'
+      application.reviewerId = '8'
+      return respond(application)
+    }
+    if (/^\/order\/maintenance\/admin\/payment-applications\/\d+\/payout$/.test(path) && method === 'POST') {
+      const application = purchasePaymentApplications.find(row => row.id === path.split('/')[5])
+      const purchase = maintenancePurchases[0]
+      const paid = Number(purchase.paidAmount) + Number(application.amount)
+      if (paid > Number(purchase.totalAmount)) return respond(null, 400, 400)
+      const payment = { id: String(901 + purchasePayments.length), purchaseId: '801', amount: application.amount,
+        channel: 'mock', channelTradeNo: `MOCK-PAYOUT-${application.requestId}`, recorderId: '8', createTime: '2026-12-11 10:00' }
+      purchasePayments.push(payment)
+      application.status = 'PAID'
+      application.channelTradeNo = payment.channelTradeNo
+      purchase.paidAmount = paid.toFixed(2)
+      purchase.paymentStatus = paid === Number(purchase.totalAmount) ? 'PAID' : 'PARTIAL'
+      return respond(application)
     }
     if (path === '/order/maintenance/admin/purchases/801/receive' && method === 'PUT') {
       assert.equal(maintenancePurchases[0].status, 'OPEN')
@@ -621,31 +646,30 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.getByRole('button', { name: '采购详情', exact: true }).click()
       const purchaseDialog = page.getByRole('dialog', { name: '采购详情' })
       await purchaseDialog.getByText('付款状态 待付款 · 已付 ¥0.00 · 待付 ¥23.50', { exact: true }).waitFor()
-      await purchaseDialog.getByLabel('本次付款金额', { exact: true }).fill('10.00')
-      await purchaseDialog.getByLabel('付款凭证号', { exact: true }).fill('BANK-UI-001')
+      await purchaseDialog.getByLabel('本次付款金额', { exact: true }).fill('23.50')
       await purchaseDialog.getByLabel('付款备注', { exact: true }).fill('首款')
-      const failedPayment = page.waitForResponse(response => response.url().endsWith('/801/payments') && response.request().method() === 'POST')
-      await purchaseDialog.getByRole('button', { name: '登记已付款', exact: true }).click()
+      const failedPayment = page.waitForResponse(response => response.url().endsWith('/801/payment-applications') && response.request().method() === 'POST')
+      await purchaseDialog.getByRole('button', { name: '提交付款申请', exact: true }).click()
       assert.equal((await failedPayment).status(), 500)
-      await purchaseDialog.getByRole('button', { name: '登记已付款', exact: true }).click()
-      await purchaseDialog.getByText('付款状态 部分付款 · 已付 ¥10.00 · 待付 ¥13.50', { exact: true }).waitFor()
-      const paymentCalls = calls.filter(call => call.path.endsWith('/801/payments') && call.method === 'POST')
+      await purchaseDialog.getByRole('button', { name: '提交付款申请', exact: true }).click()
+      await purchaseDialog.getByRole('cell', { name: 'PENDING_APPROVAL', exact: true }).first().waitFor()
+      const applicationCalls = calls.filter(call => call.path.endsWith('/801/payment-applications') && call.method === 'POST')
+      assert.equal(applicationCalls.length, 2)
+      assert.equal(applicationCalls[0].body.requestId, applicationCalls[1].body.requestId)
+      assert.equal(purchasePaymentApplications.length, 1)
+      const applicationRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'PENDING_APPROVAL', exact: true }) }).first()
+      await applicationRow.getByRole('button', { name: '批准', exact: true }).click()
+      await page.locator('.el-message-box:visible input').fill('金额凭证已核对')
+      await page.locator('.el-message-box:visible').getByRole('button', { name: '确定', exact: true }).click()
+      await page.getByRole('cell', { name: 'APPROVED', exact: true }).waitFor()
+      await page.getByRole('button', { name: '执行渠道打款', exact: true }).click()
+      await purchaseDialog.getByText('付款状态 已付清 · 已付 ¥23.50 · 待付 ¥0.00', { exact: true }).waitFor()
+      const paymentCalls = calls.filter(call => call.path.endsWith('/801/payment-applications') && call.method === 'POST')
       assert.equal(paymentCalls.length, 2)
       assert.equal(paymentCalls[0].body.requestId, paymentCalls[1].body.requestId)
       assert.equal(purchasePayments.length, 1)
-      await purchaseDialog.getByRole('cell', { name: 'BANK-UI-001', exact: true }).waitFor()
-      await purchaseDialog.getByLabel('本次付款金额', { exact: true }).fill('13.51')
-      await purchaseDialog.getByLabel('付款凭证号', { exact: true }).fill('BANK-UI-002')
-      const overpayment = page.waitForResponse(response => response.url().endsWith('/801/payments') && response.request().method() === 'POST')
-      await purchaseDialog.getByRole('button', { name: '登记已付款', exact: true }).click()
-      assert.equal((await overpayment).status(), 400)
-      assert.equal(purchasePayments.length, 1)
-      await purchaseDialog.getByLabel('本次付款金额', { exact: true }).fill('13.50')
-      await purchaseDialog.getByRole('button', { name: '登记已付款', exact: true }).click()
-      await purchaseDialog.getByText('付款状态 已付清 · 已付 ¥23.50 · 待付 ¥0.00', { exact: true }).waitFor()
-      await purchaseDialog.getByRole('cell', { name: 'BANK-UI-002', exact: true }).waitFor()
-      assert.equal(await purchaseDialog.getByRole('button', { name: '登记已付款', exact: true }).count(), 0)
-      assert.equal(purchasePayments.length, 2)
+      await purchaseDialog.getByRole('cell', { name: /MOCK-PAYOUT-/ }).waitFor()
+      assert.equal(await purchaseDialog.getByRole('button', { name: '提交付款申请', exact: true }).count(), 0)
       await purchaseDialog.locator('.el-dialog__headerbtn').click()
       await fillPurchase()
       await page.getByRole('button', { name: '创建采购单', exact: true }).click()
@@ -778,12 +802,12 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       assert.equal(batches[0].body.requestId, batches[1].body.requestId)
       assert.equal(purchaseDetails.get('803').receipts.length, 1)
       assert.equal(maintenanceMaterials[0].stockQuantity, 7)
-      assert.equal(await dialog.getByRole('button', { name: '登记已付款', exact: true }).count(), 0)
+      assert.equal(await dialog.getByRole('button', { name: '提交付款申请', exact: true }).count(), 0)
       await dialog.getByRole('cell', { name: '一件破损，待补送', exact: true }).waitFor()
       await dialog.getByLabel('10A 保险丝本次合格', { exact: true }).fill('2')
       await dialog.getByRole('button', { name: '提交本批次验收', exact: true }).click()
       await purchaseRow.getByRole('cell', { name: '已入库', exact: true }).waitFor()
-      await dialog.getByRole('button', { name: '登记已付款', exact: true }).waitFor()
+      await dialog.getByRole('button', { name: '提交付款申请', exact: true }).waitFor()
       assert.equal(maintenanceMaterials[0].stockQuantity, 9)
       assert.equal(purchaseDetails.get('803').receiptLines.length, 2)
       await dialog.locator('.el-dialog__headerbtn').click()
