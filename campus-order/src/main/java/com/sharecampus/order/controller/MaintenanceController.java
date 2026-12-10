@@ -5,6 +5,7 @@ import com.sharecampus.common.security.AccessGuard;
 import com.sharecampus.order.entity.*;
 import com.sharecampus.order.service.MaintenanceService;
 import com.sharecampus.order.service.MaintenanceSchedulingService;
+import com.sharecampus.order.service.MaintenanceInspectionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import java.math.BigDecimal;
@@ -18,6 +19,7 @@ import java.util.Map;
 public class MaintenanceController {
     private final MaintenanceService service;
     private final MaintenanceSchedulingService scheduling;
+    private final MaintenanceInspectionService inspections;
     record CreateRequest(String requestId, Long spaceId, Long assetId, String title, String description, String priority) {}
     record QuoteRequest(BigDecimal amount) {}
     record AssignRequest(Long workerId, LocalDateTime scheduledStartAt, Integer durationMinutes, String requiredSkill) {}
@@ -204,6 +206,39 @@ public class MaintenanceController {
         return Result.success(scheduling.candidates(id, startsAt, durationMinutes, requiredSkill));
     }
 
+    @GetMapping("/admin/inspection-plans")
+    public Result<List<MaintenanceInspectionPlan>> inspectionPlans() { return Result.success(inspections.plans()); }
+
+    @PutMapping("/admin/inspection-plans")
+    public Result<MaintenanceInspectionPlan> saveInspectionPlan(@RequestBody MaintenanceInspectionService.PlanInput request) {
+        return Result.success(inspections.savePlan(request));
+    }
+
+    @GetMapping("/admin/inspection-tasks")
+    public Result<List<MaintenanceInspectionService.TaskView>> inspectionTasks(@RequestParam(required = false) String status) {
+        return Result.success(inspections.tasks(status));
+    }
+
+    @GetMapping("/worker/inspection-tasks")
+    public Result<List<MaintenanceInspectionService.TaskView>> myInspectionTasks() { return Result.success(inspections.myTasks()); }
+
+    @PutMapping("/worker/inspection-tasks/{taskId}/submit")
+    public Result<MaintenanceInspectionTask> submitInspection(@PathVariable Long taskId,
+                                                               @RequestBody MaintenanceInspectionService.SubmitInput request) {
+        return Result.success(inspections.submit(taskId, request));
+    }
+
+    @GetMapping("/admin/maintenance-reminders")
+    public Result<List<MaintenanceReminder>> maintenanceReminders(@RequestParam(defaultValue = "true") boolean openOnly) {
+        return Result.success(inspections.reminders(openOnly));
+    }
+
+    @PutMapping("/admin/maintenance-reminders/{reminderId}/acknowledge")
+    public Result<MaintenanceReminder> acknowledgeMaintenanceReminder(@PathVariable Long reminderId,
+            @RequestBody MaintenanceInspectionService.ReminderDecision request) {
+        return Result.success(inspections.acknowledge(reminderId, request));
+    }
+
     @PutMapping("/worker/{id}/accept")
     public Result<Void> accept(@PathVariable Long id) {
         service.accept(id);
@@ -225,6 +260,12 @@ public class MaintenanceController {
     @PutMapping("/{id}/confirm")
     public Result<Void> confirm(@PathVariable Long id, @RequestBody ConfirmRequest request) {
         service.confirm(id, request.accepted(), request.remark());
+        return Result.success();
+    }
+
+    @PutMapping("/admin/inspection-requests/{id}/confirm")
+    public Result<Void> confirmInspectionAnomaly(@PathVariable Long id, @RequestBody Map<String, String> request) {
+        service.confirmInspectionAnomaly(id, request.get("remark"));
         return Result.success();
     }
 

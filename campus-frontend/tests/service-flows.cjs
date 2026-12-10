@@ -24,6 +24,9 @@ let maintenanceSuppliers = []
 let maintenanceContracts = []
 let maintenancePurchases = []
 const maintenanceQuotes = []
+const maintenanceInspectionPlans = []
+const maintenanceInspectionTasks = []
+const maintenanceReminders = []
 const purchaseDetails = new Map()
 const receiptRequests = new Map()
 let loseReceiptResponse = true
@@ -83,7 +86,11 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/admin/workers') return respond([{ id: '701', workerId: '9' }])
     if (path === '/order/maintenance/admin/worker-skills/pending') return respond([])
     if (path === '/order/maintenance/admin/worker-leaves/pending') return respond([])
+    if (path === '/order/maintenance/admin/inspection-plans' && method === 'GET') return respond(maintenanceInspectionPlans)
+    if (path === '/order/maintenance/admin/inspection-tasks') return respond(maintenanceInspectionTasks)
+    if (path === '/order/maintenance/admin/maintenance-reminders') return respond(maintenanceReminders)
     if (path === '/order/maintenance/worker/scheduling') return respond({ workerId: '9', schedules: [], skills: [], areas: [], leaves: [] })
+    if (path === '/order/maintenance/worker/inspection-tasks' && method === 'GET') return respond(maintenanceInspectionTasks)
     if (path === '/order/maintenance/admin/501/candidates') return respond([{ workerId: 9, available: true }])
     if (path === '/order/maintenance/materials' && method === 'GET') return respond(maintenanceMaterials)
     if (path === '/order/maintenance/admin/suppliers' && method === 'GET') return respond(maintenanceSuppliers)
@@ -328,6 +335,13 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/worker/scheduling/areas' && method === 'PUT') return respond([])
     if (path === '/order/maintenance/worker/scheduling/leaves' && method === 'POST') return respond({ ...body, id: '778', status: 'PENDING' })
     if (path === '/order/maintenance/worker/scheduling/leaves' && method === 'GET') return respond([])
+    if (path === '/order/maintenance/admin/inspection-plans' && method === 'PUT') {
+      const plan = { ...body, id: String(maintenanceInspectionPlans.length + 1), status: body.enabled ? 'ACTIVE' : 'PAUSED' }
+      maintenanceInspectionPlans.push(plan)
+      return respond(plan)
+    }
+    if (/^\/order\/maintenance\/admin\/maintenance-reminders\/\d+\/acknowledge$/.test(path) && method === 'PUT') return respond({ ...body, status: 'ACKNOWLEDGED' })
+    if (/^\/order\/maintenance\/worker\/inspection-tasks\/\d+\/submit$/.test(path) && method === 'PUT') return respond({ ...body, status: body.checks.some((item) => !item.passed) ? 'ABNORMAL' : 'COMPLETED' })
     if (path.startsWith('/order/maintenance/worker/501/') && method === 'PUT') {
       const action = path.split('/').pop()
       if (action === 'checkin') assert.match(body.photo, /^https:\/\/files\.example\//)

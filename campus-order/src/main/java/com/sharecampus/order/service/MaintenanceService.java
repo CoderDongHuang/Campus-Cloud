@@ -71,6 +71,50 @@ public class MaintenanceService {
         return space;
     }
 
+    @Transactional
+    public Long createInspectionAnomalyRequest(Long assetId, Long taskId, String failedItems, String note) {
+        CampusAsset asset = assets.selectById(assetId);
+        if (asset == null || !"ACTIVE".equals(asset.getStatus())) throw new BizException(ErrorCode.NOT_FOUND);
+        String requestId = "INSP-" + taskId;
+        MaintenanceRequest existing = requests.selectOne(new LambdaQueryWrapper<MaintenanceRequest>()
+                .eq(MaintenanceRequest::getUserId, 0L).eq(MaintenanceRequest::getRequestId, requestId));
+        if (existing != null) return existing.getId();
+        MaintenanceSlaPolicy policy = slaPolicy("HIGH");
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"));
+        String description = "巡检计划发现异常。检查项：" + failedItems
+                + (note == null || note.isBlank() ? "" : "。现场备注：" + note.trim());
+        if (description.length() > 1000) description = description.substring(0, 1000);
+        MaintenanceRequest request = new MaintenanceRequest();
+        request.setId(ids.nextId());
+        request.setRequestNo("MNT" + ids.nextId());
+        request.setRequestId(requestId);
+        request.setUserId(0L);
+        request.setSpaceId(asset.getSpaceId());
+        request.setAssetId(asset.getId());
+        request.setTitle(("巡检异常：" + asset.getName()).substring(0, Math.min(120, ("巡检异常：" + asset.getName()).length())));
+        request.setDescription(description);
+        request.setPriority("HIGH");
+        request.setPayer("SCHOOL");
+        request.setFeeAmount(BigDecimal.ZERO);
+        request.setPaymentStatus("NOT_REQUIRED");
+        request.setStatus("OPEN");
+        request.setResponseDueAt(now.plusMinutes(policy.getResponseMinutes()));
+        request.setArrivalDueAt(now.plusMinutes(policy.getArrivalMinutes()));
+        request.setResolutionDueAt(now.plusMinutes(policy.getResolutionMinutes()));
+        request.setSlaState("ON_TRACK");
+        request.setEscalationLevel(0);
+        try {
+            requests.insert(request);
+        } catch (DuplicateKeyException duplicate) {
+            MaintenanceRequest concurrent = requests.selectOne(new LambdaQueryWrapper<MaintenanceRequest>()
+                    .eq(MaintenanceRequest::getUserId, 0L).eq(MaintenanceRequest::getRequestId, requestId));
+            if (concurrent != null) return concurrent.getId();
+            throw duplicate;
+        }
+        log(request, "INSPECTION_ANOMALY", null, "OPEN", "巡检异常自动生成工单，检查项=" + failedItems);
+        return request.getId();
+    }
+
     public List<CampusAsset> assets(Long spaceId) {
         return assets.selectList(new LambdaQueryWrapper<CampusAsset>()
                 .eq(spaceId != null, CampusAsset::getSpaceId, spaceId)
@@ -502,6 +546,19 @@ public class MaintenanceService {
         request.setStatus(next);
         requests.updateById(request);
         log(request, accepted ? "CONFIRM" : "REWORK", "WAIT_CONFIRM", next, remark == null ? (accepted ? "学生验收通过" : "学生要求返修") : remark);
+    }
+
+    @Transactional
+    public void confirmInspectionAnomaly(Long id, String remark) {
+        AccessGuard.requireRole("ADMIN");
+        MaintenanceRequest request = lockRequest(id);
+        if (!Objects.equals(request.getUserId(), 0L) || request.getRequestId() == null
+                || !request.getRequestId().startsWith("INSP-")) throw new BizException(ErrorCode.FORBIDDEN);
+        requireStatus(request, "WAIT_CONFIRM");
+        if (remark != null && remark.length() > 500) throw new BizException(ErrorCode.PARAM_ERROR);
+        request.setStatus("COMPLETED");
+        requests.updateById(request);
+        log(request, "ADMIN_CONFIRM", "WAIT_CONFIRM", "COMPLETED", remark == null ? "管理员确认巡检异常工单" : remark);
     }
 
     @Transactional
