@@ -32,6 +32,7 @@ public enum ErrorCode {
     ORDER_STATUS_NOT_ALLOW(2002, "当前订单状态不允许此操作"),
     ORDER_HAS_BEEN_GRABBED(2003, "订单已被其他师傅接单"),
     ORDER_TIMEOUT_CANCEL(2004, "订单超时已自动取消"),
+    MATERIAL_STOCK_NOT_ENOUGH(2101, "维修材料库存不足或已停用"),
 
     // ===== 优惠券模块 3000-3999 =====
     COUPON_STOCK_ZERO(3001, "优惠券已被抢光"),

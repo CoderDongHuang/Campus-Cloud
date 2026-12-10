@@ -33,6 +33,8 @@ public class MaintenanceService {
     private final MaintenanceSlaPolicyMapper policies;
     private final MaintenanceRequestMapper requests;
     private final MaintenanceLogMapper logs;
+    private final MaintenanceMaterialMapper materials;
+    private final MaintenanceMaterialLogMapper materialLogs;
     private final UserOrderClient users;
     private final MqSender mqSender;
     private final OrderIdGenerator ids;
@@ -218,7 +220,91 @@ public class MaintenanceService {
         MaintenanceRequest request = requireRequest(id);
         requireParticipant(request);
         return Map.of("request", request, "logs", logs.selectList(new LambdaQueryWrapper<MaintenanceLog>()
-                .eq(MaintenanceLog::getRequestId, id).orderByAsc(MaintenanceLog::getId)));
+                .eq(MaintenanceLog::getRequestId, id).orderByAsc(MaintenanceLog::getId)),
+                "materials", materialLogs.selectList(new LambdaQueryWrapper<MaintenanceMaterialLog>()
+                        .eq(MaintenanceMaterialLog::getRequestId, id).eq(MaintenanceMaterialLog::getAction, "CONSUME")
+                        .orderByAsc(MaintenanceMaterialLog::getId)));
+    }
+
+    public List<MaintenanceMaterial> materials() {
+        String role = UserContext.get() == null ? "" : UserContext.get().getUserType();
+        if (!"ADMIN".equals(role) && !"WORKER".equals(role)) throw new BizException(ErrorCode.FORBIDDEN);
+        return materials.selectList(new LambdaQueryWrapper<MaintenanceMaterial>()
+                .eq(MaintenanceMaterial::getStatus, "ACTIVE")
+                .orderByAsc(MaintenanceMaterial::getMaterialCode));
+    }
+
+    public List<MaintenanceMaterialLog> materialHistory(Long materialId, int page) {
+        AccessGuard.requireRole("ADMIN");
+        if (page < 1 || page > 10000) throw new BizException(ErrorCode.PARAM_ERROR);
+        if (materials.selectById(materialId) == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return materialLogs.selectPage(new Page<>(page, 20), new LambdaQueryWrapper<MaintenanceMaterialLog>()
+                .eq(MaintenanceMaterialLog::getMaterialId, materialId)
+                .orderByDesc(MaintenanceMaterialLog::getId)).getRecords();
+    }
+
+    @Transactional
+    public MaintenanceMaterial createMaterial(String materialCode, String name, String unit) {
+        AccessGuard.requireRole("ADMIN");
+        requireText(materialCode, 64);
+        requireText(name, 120);
+        requireText(unit, 20);
+        MaintenanceMaterial material = new MaintenanceMaterial();
+        material.setId(ids.nextId());
+        material.setMaterialCode(materialCode.trim());
+        material.setName(name.trim());
+        material.setUnit(unit.trim());
+        material.setStockQuantity(0);
+        material.setStatus("ACTIVE");
+        try {
+            materials.insert(material);
+        } catch (DuplicateKeyException duplicate) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        return material;
+    }
+
+    @Transactional
+    public MaintenanceMaterial restockMaterial(Long materialId, String operationId, Integer quantity, String note) {
+        AccessGuard.requireRole("ADMIN");
+        validateMaterialOperation(operationId, quantity, note);
+        MaintenanceMaterial material = lockMaterial(materialId);
+        MaintenanceMaterialLog existing = findMaterialOperation(operationId);
+        if (existing != null) {
+            requireSameOperation(existing, materialId, null, "STOCK_IN", quantity, note);
+            return material;
+        }
+
+        saveMaterialLog(operationId, materialId, null, "STOCK_IN", quantity, note);
+        if (material.getStockQuantity() > Integer.MAX_VALUE - quantity) throw new BizException(ErrorCode.PARAM_ERROR);
+        material.setStockQuantity(material.getStockQuantity() + quantity);
+        materials.updateById(material);
+        return material;
+    }
+
+    @Transactional
+    public MaintenanceMaterial consumeMaterial(Long requestId, String operationId, Long materialId,
+                                               Integer quantity, String note) {
+        AccessGuard.requireRole("WORKER");
+        validateMaterialOperation(operationId, quantity, note);
+        MaintenanceRequest request = lockRequest(requestId);
+        requireWorker(request);
+        MaintenanceMaterial material = lockMaterial(materialId);
+        MaintenanceMaterialLog existing = findMaterialOperation(operationId);
+        if (existing != null) {
+            requireSameOperation(existing, materialId, requestId, "CONSUME", quantity, note);
+            return material;
+        }
+        requireStatus(request, "IN_PROGRESS");
+        if (!"ACTIVE".equals(material.getStatus()) || material.getStockQuantity() < quantity)
+            throw new BizException(ErrorCode.MATERIAL_STOCK_NOT_ENOUGH);
+
+        saveMaterialLog(operationId, materialId, requestId, "CONSUME", quantity, note);
+        material.setStockQuantity(material.getStockQuantity() - quantity);
+        materials.updateById(material);
+        log(request, "MATERIAL_CONSUME", request.getStatus(), request.getStatus(),
+                "领用材料 " + material.getMaterialCode() + "，数量=" + quantity + " " + material.getUnit());
+        return material;
     }
 
     @Transactional
@@ -330,7 +416,7 @@ public class MaintenanceService {
 
     @Transactional
     public boolean escalateScheduled(Long requestId) {
-        MaintenanceRequest request = lockRequest(requestId);
+        MaintenanceRequest request = requireRequest(requestId);
         return refreshSla(request);
     }
 
@@ -344,6 +430,7 @@ public class MaintenanceService {
 
     private boolean refreshSla(MaintenanceRequest request) {
         request = lockRequest(request.getId());
+        if (List.of("COMPLETED", "CANCELED", "PENDING_QUOTE", "PENDING_PAYMENT").contains(request.getStatus())) return false;
         LocalDateTime now = LocalDateTime.now();
         int level = 0;
         if (request.getRespondedAt() == null && now.isAfter(request.getResponseDueAt())) level = 1;
@@ -387,6 +474,50 @@ public class MaintenanceService {
                 .eq(MaintenanceRequest::getId, id).last("FOR UPDATE"));
         if (request == null) throw new BizException(ErrorCode.NOT_FOUND);
         return request;
+    }
+
+    private MaintenanceMaterial lockMaterial(Long id) {
+        MaintenanceMaterial material = materials.selectOne(new LambdaQueryWrapper<MaintenanceMaterial>()
+                .eq(MaintenanceMaterial::getId, id).last("FOR UPDATE"));
+        if (material == null) throw new BizException(ErrorCode.NOT_FOUND);
+        return material;
+    }
+
+    private MaintenanceMaterialLog findMaterialOperation(String operationId) {
+        return materialLogs.selectOne(new LambdaQueryWrapper<MaintenanceMaterialLog>()
+                .eq(MaintenanceMaterialLog::getOperationId, operationId));
+    }
+
+    private void requireSameOperation(MaintenanceMaterialLog existing, Long materialId, Long requestId,
+                                      String action, Integer quantity, String note) {
+        if (!Objects.equals(existing.getMaterialId(), materialId)
+                || !Objects.equals(existing.getRequestId(), requestId)
+                || !Objects.equals(existing.getAction(), action)
+                || !Objects.equals(existing.getQuantity(), quantity)
+                || !Objects.equals(existing.getActorId(), AccessGuard.userId())
+                || !Objects.equals(existing.getNote(), note)) {
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+    }
+
+    private void validateMaterialOperation(String operationId, Integer quantity, String note) {
+        requireText(operationId, 64);
+        if (!operationId.matches("[a-zA-Z0-9-]{16,64}") || quantity == null || quantity < 1 || quantity > 10000
+                || note != null && note.length() > 500) throw new BizException(ErrorCode.PARAM_ERROR);
+    }
+
+    private void saveMaterialLog(String operationId, Long materialId, Long requestId, String action,
+                                 Integer quantity, String note) {
+        MaintenanceMaterialLog entry = new MaintenanceMaterialLog();
+        entry.setId(ids.nextId());
+        entry.setOperationId(operationId);
+        entry.setMaterialId(materialId);
+        entry.setRequestId(requestId);
+        entry.setActorId(AccessGuard.userId());
+        entry.setAction(action);
+        entry.setQuantity(quantity);
+        entry.setNote(note);
+        materialLogs.insert(entry);
     }
 
     private MaintenanceRequest requireRequest(Long id) {

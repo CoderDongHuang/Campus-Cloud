@@ -71,6 +71,7 @@ class OrderFlowIntegrationTest {
     @Autowired AftercareService aftercare;
     @Autowired MaintenanceService maintenance;
     @Autowired MaintenanceSlaJob maintenanceSlaJob;
+    @Autowired MaintenanceRequestMapper maintenanceRequests;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.sharecampus.order.feign.TenantPolicyClient policy;
     @Autowired com.sharecampus.order.feign.ProductOrderClient product;
@@ -291,6 +292,112 @@ class OrderFlowIntegrationTest {
         assertEquals(3, updated.getEscalationLevel());
     }
 
+    @Test void maintenanceMaterialStockInAndWorkerConsumptionAreAuditedAndIdempotent() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("material-request-0001", 201L);
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("FUSE-10A", "10A 保险丝", "个");
+        String stockOperation = "material-stock-operation-01";
+        maintenance.restockMaterial(material.getId(), stockOperation, 3, "期初入库");
+        maintenance.restockMaterial(material.getId(), stockOperation, 3, "期初入库");
+        assertThrows(BizException.class, () -> maintenance.restockMaterial(material.getId(), stockOperation, 4, "重放参数不同"));
+
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(repair.getId());
+        maintenance.checkin(repair.getId(), "到场", "checkin.jpg");
+        String useOperation = "material-use-operation-01";
+        maintenance.consumeMaterial(repair.getId(), useOperation, material.getId(), 2, "更换烧坏保险丝");
+        maintenance.consumeMaterial(repair.getId(), useOperation, material.getId(), 2, "更换烧坏保险丝");
+
+        assertEquals(1, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(1, ((List<?>) maintenance.detail(repair.getId()).get("materials")).size());
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE material_id=?", Integer.class, material.getId()));
+        assertThrows(BizException.class, () -> maintenance.consumeMaterial(repair.getId(),
+                "material-use-operation-02", material.getId(), 2, "超出余量"));
+        assertEquals(1, maintenance.materials().get(0).getStockQuantity());
+    }
+
+    @Test void concurrentMaterialConsumptionCannotOversellLastUnit() throws Exception {
+        seedMaintenanceAssets();
+        var firstRepair = createMaintenance("material-race-request-01", 201L);
+        var secondRepair = createMaintenance("material-race-request-02", 201L);
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("WASHER-M8", "M8 垫片", "个");
+        maintenance.restockMaterial(material.getId(), "material-race-stock-01", 1, "入库");
+        maintenance.assign(firstRepair.getId(), 9L);
+        maintenance.assign(secondRepair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(firstRepair.getId());
+        maintenance.checkin(firstRepair.getId(), "到场", "one.jpg");
+        maintenance.accept(secondRepair.getId());
+        maintenance.checkin(secondRepair.getId(), "到场", "two.jpg");
+
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var first = executor.submit(() -> consumeAtSameTime(start, firstRepair.getId(), material.getId(), "material-race-use-01"));
+            var second = executor.submit(() -> consumeAtSameTime(start, secondRepair.getId(), material.getId(), "material-race-use-02"));
+            start.countDown();
+            assertNotEquals(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, material.getId()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE material_id=? AND action='CONSUME'", Integer.class, material.getId()));
+    }
+
+    private boolean consumeAtSameTime(CountDownLatch start, Long requestId, Long materialId, String operationId) {
+        identity(9L, 3L, "WORKER");
+        try {
+            start.await();
+            maintenance.consumeMaterial(requestId, operationId, materialId, 1, "并发使用");
+            return true;
+        } catch (BizException rejected) {
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            UserContext.clear();
+        }
+    }
+
+    @Test void maintenanceMaterialConsumptionRejectsUnassignedWorkerAndCrossTenantAccess() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("material-permission-request", 201L);
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("BOLT-M8", "M8 螺栓", "个");
+        maintenance.restockMaterial(material.getId(), "material-stock-operation-02", 1, "入库");
+
+        identity(11L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> maintenance.consumeMaterial(repair.getId(),
+                "material-use-operation-03", material.getId(), 1, null));
+        identity(10L, 4L, "ADMIN");
+        assertTrue(maintenance.materials().isEmpty());
+        assertThrows(BizException.class, () -> maintenance.materialHistory(material.getId(), 1));
+        assertEquals(1, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, material.getId()));
+    }
+
+    @Test void materialOperationsRejectInvalidQuantitiesAndInactiveWorkOrders() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("material-boundary-request-01", 201L);
+        assertThrows(BizException.class, () -> maintenance.createMaterial("ILLEGAL", "学生建档", "个"));
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("SEAL-01", "密封圈", "个");
+        for (Integer quantity : Arrays.asList(null, 0, -1, 10001)) {
+            assertThrows(BizException.class, () -> maintenance.restockMaterial(material.getId(),
+                    "material-invalid-stock-01", quantity, null));
+        }
+        maintenance.restockMaterial(material.getId(), "material-boundary-stock-01", 1, null);
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> maintenance.consumeMaterial(repair.getId(),
+                "material-invalid-use-01", material.getId(), 1, null));
+        assertEquals(1, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='CONSUME'", Integer.class));
+    }
+
     @Test void scheduledMaintenanceSlaScanEscalatesOnceWithSystemAuditActor() {
         seedMaintenanceAssets();
         var repair = createMaintenance("scheduled-sla-request-01", 201L);
@@ -307,6 +414,7 @@ class OrderFlowIntegrationTest {
         assertEquals(0L, jdbc.queryForObject("SELECT actor_id FROM maintenance_log WHERE request_id=? AND action='SLA_ESCALATE'", Long.class, repair.getId()));
         verify(sender, times(1)).send(eq("notify.exchange"), eq("notify.inbox"), argThat(message ->
                 "maintenance.sla".equals(message.getType()) && message.getData().endsWith(":7")));
+        assertTrue(maintenanceRequests.overdueSlaAcrossTenants(LocalDateTime.now()).isEmpty());
     }
 
     @Test void assetMaintenanceHistoryIsSchoolAdminOnlyAndTenantScoped() {
