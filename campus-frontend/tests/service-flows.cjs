@@ -20,6 +20,10 @@ const maintenanceSpaces = [{ id: '101', spaceCode: 'BLD-A', name: '一号宿舍�
 const maintenanceAssets = [{ id: '201', spaceId: '101', assetCode: 'PUB-1', name: '公共热水器', category: '热水设备', publicFacility: true, status: 'ACTIVE' }]
 const maintenancePolicies = [{ id: '301', priority: 'NORMAL', responseMinutes: 60, arrivalMinutes: 180, resolutionMinutes: 1440 }]
 let maintenanceMaterials = []
+let maintenanceSuppliers = []
+let maintenancePurchases = []
+const purchaseRequests = new Map()
+let losePurchaseResponse = true
 const maintenanceMaterialLogs = []
 const materialReturnOperations = new Map()
 let loseMaterialReturnResponse = true
@@ -66,8 +70,55 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/assets') return respond(maintenanceAssets)
     if (path === '/order/maintenance/admin/sla') return respond(maintenancePolicies)
     if (path === '/order/maintenance/materials' && method === 'GET') return respond(maintenanceMaterials)
+    if (path === '/order/maintenance/admin/suppliers' && method === 'GET') return respond(maintenanceSuppliers)
+    if (path === '/order/maintenance/admin/suppliers' && method === 'POST') {
+      assert.equal(body.status, 'ACTIVE')
+      const supplier = { ...body, id: '701' }
+      maintenanceSuppliers.push(supplier)
+      return respond(supplier)
+    }
+    if (path === '/order/maintenance/admin/suppliers/701' && method === 'PUT') {
+      Object.assign(maintenanceSuppliers[0], body)
+      return respond(maintenanceSuppliers[0])
+    }
+    if (path === '/order/maintenance/admin/purchases' && method === 'GET') {
+      const rows = maintenancePurchases.filter(row => !url.searchParams.get('status') || row.status === url.searchParams.get('status'))
+      return respond({ records: rows, total: rows.length, current: 1, size: 20 })
+    }
+    if (path === '/order/maintenance/admin/purchases' && method === 'POST') {
+      assert.match(body.requestId, /^[\da-f-]{36}$/)
+      assert.equal(body.supplierId, '701')
+      assert.equal(body.lines.length, 2)
+      const existing = purchaseRequests.get(body.requestId)
+      if (existing) {
+        assert.deepEqual(existing.body, body)
+        return respond(existing.purchase)
+      }
+      const id = String(801 + maintenancePurchases.length)
+      const purchase = { id, purchaseNo: `PO${id}`, supplierName: '校园维修供应商', supplierId: '701', status: 'OPEN', totalAmount: '23.50', note: body.note }
+      purchaseRequests.set(body.requestId, { body, purchase })
+      maintenancePurchases.push(purchase)
+      if (losePurchaseResponse) {
+        losePurchaseResponse = false
+        return respond(null, 500, 500)
+      }
+      return respond(purchase)
+    }
+    if (path === '/order/maintenance/admin/purchases/801' && method === 'GET') return respond({ purchase: maintenancePurchases[0], items: [{ materialCode: 'FUSE-10A', materialName: '10A 保险丝', quantity: 3, unit: '个', unitPrice: '2.50', lineAmount: '7.50' }, { materialCode: 'TAPE-01', materialName: '绝缘胶带', quantity: 2, unit: '卷', unitPrice: '8.00', lineAmount: '16.00' }] })
+    if (path === '/order/maintenance/admin/purchases/801/receive' && method === 'PUT') {
+      assert.equal(maintenancePurchases[0].status, 'OPEN')
+      maintenancePurchases[0].status = 'RECEIVED'
+      maintenanceMaterials[0].stockQuantity += 3
+      maintenanceMaterials[1].stockQuantity += 2
+      return respond(maintenancePurchases[0])
+    }
+    if (path === '/order/maintenance/admin/purchases/802/cancel' && method === 'PUT') {
+      assert.equal(body.reason, '预算调整')
+      maintenancePurchases[1].status = 'CANCELLED'
+      return respond(maintenancePurchases[1])
+    }
     if (path === '/order/maintenance/admin/materials' && method === 'POST') {
-      maintenanceMaterials.push({ ...body, id: '601', stockQuantity: 0, status: 'ACTIVE' })
+      maintenanceMaterials.push({ ...body, id: String(601 + maintenanceMaterials.length), stockQuantity: 0, status: 'ACTIVE' })
       return respond(maintenanceMaterials.at(-1))
     }
     if (path === '/order/maintenance/admin/materials/601/stock' && method === 'PUT') {
@@ -365,6 +416,81 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       assert.equal(maintenanceRequest.status, 'COMPLETED')
       await student.close(); await adminContext.close(); await worker.close()
     })
+    await run('供应商建档、采购重试、多材料入库及取消', async () => {
+      const ctx = await context(browser, 'ADMIN')
+      const page = await ctx.newPage()
+      page.on('pageerror', error => failures.push(error.message))
+      await page.goto(`${admin}/maintenance`)
+      await page.getByLabel('材料编号').fill('TAPE-01')
+      await page.getByLabel('材料名称').fill('绝缘胶带')
+      await page.getByLabel('单位', { exact: true }).fill('卷')
+      await page.getByRole('button', { name: '新增材料', exact: true }).click()
+      await page.getByRole('cell', { name: 'TAPE-01', exact: true }).waitFor()
+      await page.getByLabel('供应商编号', { exact: true }).fill('SUP-001')
+      await page.getByLabel('供应商名称', { exact: true }).fill('校园维修供应商')
+      await page.getByLabel('联系人', { exact: true }).fill('张师傅')
+      await page.getByLabel('联系电话', { exact: true }).fill('13800138000')
+      await page.getByRole('button', { name: '新增供应商', exact: true }).click()
+      await page.getByRole('cell', { name: '校园维修供应商', exact: true }).waitFor()
+      async function selectPurchaseOption(label, name) {
+        const input = page.getByRole('combobox', { name: label, exact: true })
+        const listId = await input.getAttribute('aria-controls')
+        await input.locator('xpath=ancestor::div[contains(@class, "el-select__wrapper")]').click()
+        await page.locator(`[id="${listId}"]`).getByRole('option', { name, exact: true }).click()
+      }
+      async function fillPurchase() {
+        await selectPurchaseOption('采购供应商', '校园维修供应商')
+        await selectPurchaseOption('采购材料 1', '10A 保险丝（个）')
+        await page.getByLabel('采购数量 1', { exact: true }).fill('3')
+        await page.getByLabel('采购单价 1', { exact: true }).fill('2.50')
+        await page.getByRole('button', { name: '添加采购材料', exact: true }).click()
+        await selectPurchaseOption('采购材料 2', '绝缘胶带（卷）')
+        await page.getByLabel('采购数量 2', { exact: true }).fill('2')
+        await page.getByLabel('采购单价 2', { exact: true }).fill('8.00')
+      }
+      await fillPurchase()
+      const failedCreate = page.waitForResponse(response => response.url().endsWith('/admin/purchases') && response.request().method() === 'POST')
+      await page.getByRole('button', { name: '创建采购单', exact: true }).click()
+      assert.equal((await failedCreate).status(), 500)
+      await page.getByRole('button', { name: '创建采购单', exact: true }).click()
+      await page.getByRole('cell', { name: 'PO801', exact: true }).waitFor()
+      const createCalls = calls.filter(call => call.path === '/order/maintenance/admin/purchases' && call.method === 'POST')
+      assert.equal(createCalls.length, 2)
+      assert.equal(createCalls[0].body.requestId, createCalls[1].body.requestId)
+      await page.getByRole('button', { name: '采购详情', exact: true }).click()
+      await page.getByRole('dialog').getByRole('cell', { name: '16.00', exact: true }).waitFor()
+      await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+      await page.getByRole('button', { name: '验收入库', exact: true }).click()
+      await page.locator('.el-message-box').getByRole('button', { name: '确定', exact: true }).click()
+      await page.getByRole('cell', { name: '已入库', exact: true }).waitFor()
+      const stockRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'FUSE-10A', exact: true }) })
+      await stockRow.getByRole('cell', { name: '6', exact: true }).waitFor()
+      assert.equal(maintenanceMaterials[1].stockQuantity, 2)
+      await fillPurchase()
+      await page.getByRole('button', { name: '创建采购单', exact: true }).click()
+      await page.getByRole('cell', { name: 'PO802', exact: true }).waitFor()
+      await page.getByRole('button', { name: '取消采购', exact: true }).click()
+      await page.locator('.el-message-box input').fill('预算调整')
+      await page.locator('.el-message-box').getByRole('button', { name: '确定', exact: true }).click()
+      await page.getByRole('cell', { name: '已取消', exact: true }).waitFor()
+      assert.equal(maintenanceMaterials[0].stockQuantity, 6)
+      await page.getByRole('button', { name: '编辑供应商', exact: true }).click()
+      await page.getByLabel('供应范围', { exact: true }).fill('电气材料与配件')
+      await page.getByRole('button', { name: '保存供应商', exact: true }).click()
+      await page.getByRole('cell', { name: '电气材料与配件', exact: true }).waitFor()
+      await selectPurchaseOption('采购状态筛选', '已入库')
+      await page.getByRole('cell', { name: 'PO802', exact: true }).waitFor({ state: 'hidden' })
+      await page.getByRole('cell', { name: 'PO801', exact: true }).waitFor()
+      await selectPurchaseOption('采购状态筛选', '已取消')
+      await page.getByRole('cell', { name: 'PO801', exact: true }).waitFor({ state: 'hidden' })
+      await page.getByRole('cell', { name: 'PO802', exact: true }).waitFor()
+      await page.getByRole('button', { name: '编辑供应商', exact: true }).click()
+      await selectPurchaseOption('供应商状态', '停用')
+      await page.getByRole('button', { name: '保存供应商', exact: true }).click()
+      await page.getByRole('cell', { name: '停用', exact: true }).waitFor()
+      assert.equal(maintenanceSuppliers[0].status, 'DISABLED')
+      await ctx.close()
+    })
     await run('并发401共享一次Token刷新并重发请求', async () => {
       denyExpired = true
       refreshes = 0
@@ -388,6 +514,6 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await ctx.close()
     })
     assert.deepEqual(failures, [])
-    console.log('Browser flow checks passed: 9. APIs were fixture-controlled.')
+    console.log('Browser flow checks passed: 10. APIs were fixture-controlled.')
   } finally { await browser.close() }
 })().catch(error => { console.error(error); console.error(JSON.stringify(calls.slice(-15), null, 2)); console.error(failures); process.exitCode = 1 })
