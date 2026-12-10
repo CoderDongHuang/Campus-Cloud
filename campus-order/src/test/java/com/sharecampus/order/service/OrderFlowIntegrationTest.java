@@ -398,6 +398,155 @@ class OrderFlowIntegrationTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='CONSUME'", Integer.class));
     }
 
+    private record MaterialRepair(Long requestId, Long materialId) {}
+
+    private MaterialRepair prepareMaterialReturn() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("material-return-request-01", 201L);
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("RETURN-FUSE", "退料测试保险丝", "个");
+        maintenance.restockMaterial(material.getId(), "return-stock-operation-01", 3, "入库");
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(repair.getId());
+        maintenance.checkin(repair.getId(), "到场", "checkin.jpg");
+        maintenance.consumeMaterial(repair.getId(), "return-consume-operation-01", material.getId(), 2, "领用");
+        return new MaterialRepair(repair.getId(), material.getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"IN_PROGRESS", "WAIT_CONFIRM"})
+    void materialReturnRestoresStockAndAuditsOnceAcrossRetries(String status) {
+        var fixture = prepareMaterialReturn();
+        jdbc.update("UPDATE maintenance_request SET status=? WHERE id=?", status, fixture.requestId());
+        String operationId = "return-idempotent-operation-01";
+        maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, "归还余料");
+        maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, "归还余料");
+        assertEquals(2, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(2, ((List<?>) maintenance.detail(fixture.requestId()).get("materials")).size());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE action='MATERIAL_RETURN'", Integer.class));
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), operationId,
+                fixture.materialId(), 2, "归还余料"));
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), operationId,
+                fixture.materialId(), 1, "修改说明"));
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), "return-consume-operation-01",
+                fixture.materialId(), 2, "领用"));
+        jdbc.update("UPDATE maintenance_request SET status='COMPLETED' WHERE id=?", fixture.requestId());
+        maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, "归还余料");
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), "return-completed-operation",
+                fixture.materialId(), 1, null));
+        identity(10L, 3L, "ADMIN");
+        assertEquals(3, maintenance.materialHistory(fixture.materialId(), 1).size());
+        assertEquals("RETURN", maintenance.materialHistory(fixture.materialId(), 1).get(0).getAction());
+    }
+
+    @Test void materialReturnRejectsExcessInvalidQuantityAndUnconsumedMaterial() {
+        var fixture = prepareMaterialReturn();
+        for (Integer quantity : Arrays.asList(null, 0, -1, 3, 10001)) {
+            assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                    "return-invalid-operation-01", fixture.materialId(), quantity, null));
+        }
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "bad", fixture.materialId(), 1, null));
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "return-long-note-operation", fixture.materialId(), 1, "x".repeat(501)));
+        identity(10L, 3L, "ADMIN");
+        var unused = maintenance.createMaterial("UNUSED", "未领材料", "个");
+        identity(9L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "return-unused-operation-01", unused.getId(), 1, null));
+        maintenance.returnMaterial(fixture.requestId(), "return-all-operation-01", fixture.materialId(), 2, null);
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "return-over-operation-01", fixture.materialId(), 1, null));
+        assertEquals(3, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.materialId()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='RETURN'", Integer.class));
+    }
+
+    @Test void materialReturnEnforcesRoleAssignedWorkerAndTenantIncludingRetries() {
+        var fixture = prepareMaterialReturn();
+        String operationId = "return-permission-operation";
+        maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, null);
+        for (String role : List.of("STUDENT", "ADMIN")) {
+            identity(9L, 3L, role);
+            assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, null));
+        }
+        identity(11L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, null));
+        identity(9L, 4L, "WORKER");
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 1, null));
+        assertThrows(BizException.class, () -> maintenance.detail(fixture.requestId()));
+        assertEquals(2, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.materialId()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='RETURN'", Integer.class));
+    }
+
+    @Test void materialReturnBalanceStaysWithinItsWorkOrderAndIncludesLaterConsumption() {
+        var fixture = prepareMaterialReturn();
+        identity(7L, 3L, "STUDENT");
+        var second = createMaintenance("return-second-request-01", 201L);
+        identity(10L, 3L, "ADMIN");
+        maintenance.assign(second.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(second.getId());
+        maintenance.checkin(second.getId(), "到场", "second.jpg");
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(second.getId(),
+                "return-wrong-request-01", fixture.materialId(), 1, null));
+        maintenance.returnMaterial(fixture.requestId(), "return-cycle-operation-01", fixture.materialId(), 2, null);
+        maintenance.consumeMaterial(fixture.requestId(), "return-cycle-consume-01", fixture.materialId(), 1, null);
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "return-cycle-excess-01", fixture.materialId(), 2, null));
+        maintenance.returnMaterial(fixture.requestId(), "return-cycle-operation-02", fixture.materialId(), 1, null);
+        assertEquals(3, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(4, ((List<?>) maintenance.detail(fixture.requestId()).get("materials")).size());
+    }
+
+    @Test void materialReturnRejectsStockOverflowWithoutWritingAudit() {
+        var fixture = prepareMaterialReturn();
+        jdbc.update("UPDATE maintenance_material SET stock_quantity=? WHERE id=?", Integer.MAX_VALUE, fixture.materialId());
+        assertThrows(BizException.class, () -> maintenance.returnMaterial(fixture.requestId(),
+                "return-overflow-operation", fixture.materialId(), 1, null));
+        assertEquals(Integer.MAX_VALUE, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='RETURN'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE action='MATERIAL_RETURN'", Integer.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentMaterialReturnsPreserveBalanceAndIdempotency(boolean sameOperation) throws Exception {
+        var fixture = prepareMaterialReturn();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<Boolean> firstOperation = () -> returnAtSameTime(start, fixture, "return-concurrent-operation-01");
+        Callable<Boolean> secondOperation = () -> returnAtSameTime(start, fixture,
+                sameOperation ? "return-concurrent-operation-01" : "return-concurrent-operation-02");
+        try {
+            var first = executor.submit(firstOperation);
+            var second = executor.submit(secondOperation);
+            start.countDown();
+            boolean firstResult = first.get(15, TimeUnit.SECONDS);
+            boolean secondResult = second.get(15, TimeUnit.SECONDS);
+            if (sameOperation) assertTrue(firstResult && secondResult);
+            else assertNotEquals(firstResult, secondResult);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertEquals(3, maintenance.materials().get(0).getStockQuantity());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log WHERE action='RETURN'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE action='MATERIAL_RETURN'", Integer.class));
+    }
+
+    private boolean returnAtSameTime(CountDownLatch start, MaterialRepair fixture, String operationId) throws InterruptedException {
+        identity(9L, 3L, "WORKER");
+        try {
+            start.await();
+            maintenance.returnMaterial(fixture.requestId(), operationId, fixture.materialId(), 2, null);
+            return true;
+        } catch (BizException rejected) {
+            return false;
+        } finally {
+            UserContext.clear();
+        }
+    }
+
     @Test void scheduledMaintenanceSlaScanEscalatesOnceWithSystemAuditActor() {
         seedMaintenanceAssets();
         var repair = createMaintenance("scheduled-sla-request-01", 201L);

@@ -20,6 +20,9 @@ const maintenanceSpaces = [{ id: '101', spaceCode: 'BLD-A', name: '一号宿舍�
 const maintenanceAssets = [{ id: '201', spaceId: '101', assetCode: 'PUB-1', name: '公共热水器', category: '热水设备', publicFacility: true, status: 'ACTIVE' }]
 const maintenancePolicies = [{ id: '301', priority: 'NORMAL', responseMinutes: 60, arrivalMinutes: 180, resolutionMinutes: 1440 }]
 let maintenanceMaterials = []
+const maintenanceMaterialLogs = []
+const materialReturnOperations = new Map()
+let loseMaterialReturnResponse = true
 let maintenanceRequest = null
 
 async function context(browser, role = 'STUDENT') {
@@ -75,8 +78,27 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/maintenance/worker/501/materials' && method === 'POST') {
       assert.match(body.operationId, /^[\da-f-]{36}$/)
       maintenanceMaterials[0].stockQuantity -= body.quantity
+      maintenanceMaterialLogs.push({ ...body, id: String(maintenanceMaterialLogs.length + 1), action: 'CONSUME', requestId: '501', actorId: '9' })
       return respond(maintenanceMaterials[0])
     }
+    if (path === '/order/maintenance/worker/501/materials/return' && method === 'POST') {
+      assert.match(body.operationId, /^[\da-f-]{36}$/)
+      assert.equal(body.materialId, '601')
+      assert.ok(['IN_PROGRESS', 'WAIT_CONFIRM'].includes(maintenanceRequest.status))
+      const previous = materialReturnOperations.get(body.operationId)
+      if (previous) assert.deepEqual(body, previous)
+      else {
+        materialReturnOperations.set(body.operationId, body)
+        maintenanceMaterials[0].stockQuantity += body.quantity
+        maintenanceMaterialLogs.push({ ...body, id: String(maintenanceMaterialLogs.length + 1), action: 'RETURN', requestId: '501', actorId: '9' })
+      }
+      if (loseMaterialReturnResponse) {
+        loseMaterialReturnResponse = false
+        return respond(null, 500, 500)
+      }
+      return respond(maintenanceMaterials[0])
+    }
+    if (path === '/order/maintenance/admin/materials/601/history') return respond(maintenanceMaterialLogs)
     if (path === '/file/upload' && method === 'POST') return respond(`https://files.example/evidence-${calls.length}.jpg`)
     if (path === '/order/maintenance' && method === 'POST') {
       maintenanceRequest = { ...body, id: '501', requestNo: 'MNT-UI', userId: '7', payer: 'SCHOOL', feeAmount: '0.00', paymentStatus: 'NOT_REQUIRED', status: 'OPEN', priority: body.priority, slaState: 'ON_TRACK', escalationLevel: 0 }
@@ -317,11 +339,27 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await task.getByRole('button', { name: '响应', exact: true }).click()
       await task.getByRole('button', { name: '到场签到', exact: true }).click()
       await task.locator('.worker-evidence select').selectOption('601')
-      await task.getByLabel('领用数量').fill('2')
+      await task.getByLabel('材料数量').fill('2')
       await task.getByRole('button', { name: '登记材料领用', exact: true }).click()
-      assert.equal(maintenanceMaterials[0].stockQuantity, 1)
+      await task.locator('.worker-evidence select').getByRole('option', { name: '10A 保险丝 · 库存 1 个' }).waitFor({ state: 'attached' })
+      await task.getByLabel('材料数量').fill('1')
+      await task.getByRole('button', { name: '登记材料退回', exact: true }).click()
+      await task.locator('.worker-evidence select').getByRole('option', { name: '10A 保险丝 · 库存 2 个' }).waitFor({ state: 'attached' })
+      await task.getByRole('button', { name: '登记材料退回', exact: true }).click()
+      await task.getByText('材料退回已登记', { exact: true }).waitFor()
+      assert.equal(maintenanceMaterials[0].stockQuantity, 2)
+      const returnCalls = calls.filter(call => call.path.endsWith('/materials/return'))
+      assert.equal(returnCalls.length, 2)
+      assert.equal(returnCalls[0].body.operationId, returnCalls[1].body.operationId)
+      assert.notEqual(returnCalls[0].body.operationId, calls.find(call => call.path === '/order/maintenance/worker/501/materials').body.operationId)
       await task.getByRole('button', { name: '提交完工', exact: true }).click()
       await task.getByText('待验收', { exact: false }).waitFor()
+      await task.getByRole('button', { name: '登记材料退回', exact: true }).click()
+      await task.locator('.worker-evidence select').getByRole('option', { name: '10A 保险丝 · 库存 3 个' }).waitFor({ state: 'attached' })
+      assert.equal(materialReturnOperations.size, 2)
+      await operations.getByRole('button', { name: '材料流水', exact: true }).click()
+      await operations.getByRole('dialog').getByText('工单退料', { exact: true }).first().waitFor()
+      assert.equal(await operations.getByRole('dialog').getByText('工单退料', { exact: true }).count(), 2)
       await page.reload()
       await page.getByRole('button', { name: '验收通过', exact: true }).click()
       assert.equal(maintenanceRequest.status, 'COMPLETED')
