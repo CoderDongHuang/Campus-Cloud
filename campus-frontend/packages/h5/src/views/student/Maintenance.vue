@@ -15,6 +15,10 @@ const spaces = ref<any[]>([])
 const assets = ref<any[]>([])
 const requests = ref<any[]>([])
 const workerScheduling = ref<any>({ schedules: [], skills: [], areas: [], leaves: [] })
+const inspectionTasks = ref<any[]>([])
+const activeInspectionTask = ref<any | null>(null)
+const inspectionAnswers = ref<Record<string, boolean | undefined>>({})
+const inspectionNote = ref('')
 const scheduleFrom = ref(localDateAfterDays(0))
 const scheduleUntil = ref(localDateAfterDays(180))
 const scheduleStart = ref('08:00')
@@ -46,11 +50,12 @@ const laborMinutes = ref(30)
 
 async function load() {
   try {
-    const [rows, spaceRows, materialRows, workerRows] = await Promise.all([
+    const [rows, spaceRows, materialRows, workerRows, inspectionRows] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
       http.get('/api/v1/order/maintenance/spaces'),
       isWorker.value ? http.get('/api/v1/order/maintenance/materials') : Promise.resolve(null),
       isWorker.value ? http.get('/api/v1/order/maintenance/worker/scheduling') : Promise.resolve(null),
+      isWorker.value ? http.get('/api/v1/order/maintenance/worker/inspection-tasks') : Promise.resolve(null),
     ])
     requests.value = rows.data.data || []
     if (spaceRows) spaces.value = spaceRows.data.data || []
@@ -67,6 +72,7 @@ async function load() {
         scheduleUntil.value = workerScheduling.value.schedules[0].validUntil
       }
     }
+    if (inspectionRows) inspectionTasks.value = inspectionRows.data.data || []
   } catch (error: any) { showFailToast(error.message || '报修记录加载失败') }
 }
 
@@ -198,6 +204,26 @@ async function requestWorkerLeave() {
   finally { busy.value = false; await load() }
 }
 
+function openInspectionTask(row: any) {
+  activeInspectionTask.value = row
+  inspectionAnswers.value = Object.fromEntries(row.checklist.split('\n').filter(Boolean).map((item: string) => [item, undefined]))
+  inspectionNote.value = ''
+}
+
+async function submitInspectionTask() {
+  const task = activeInspectionTask.value
+  if (!task) return
+  const checks = task.checklist.split('\n').filter(Boolean).map((item: string) => ({ item, passed: inspectionAnswers.value[item] }))
+  if (checks.some((item: any) => typeof item.passed !== 'boolean')) return showFailToast('请完成全部巡检检查项')
+  busy.value = true
+  try {
+    await http.put(`/api/v1/order/maintenance/worker/inspection-tasks/${task.task.id}/submit`, { checks, note: inspectionNote.value.trim() })
+    showSuccessToast(checks.some((item: any) => !item.passed) ? '已提交，异常已生成维修工单' : '巡检结果已提交')
+    activeInspectionTask.value = null
+  } catch (error: any) { showFailToast(error.message || '巡检结果提交失败') }
+  finally { busy.value = false; await load() }
+}
+
 const statusText: Record<string, string> = {
   PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待模拟支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
   IN_PROGRESS: '维修中', WAIT_CONFIRM: '待验收', REWORK: '待返修', COMPLETED: '已完成',
@@ -224,6 +250,19 @@ onMounted(load)
     </van-form>
 
     <div v-if="isWorker" class="worker-evidence">
+      <van-cell title="我的设备巡检任务" />
+      <van-cell v-for="row in inspectionTasks" :key="row.task.id" :title="`${row.assetCode} · ${row.assetName}`" :label="`${row.task.scheduledOn} · ${row.task.status}`">
+        <template #right-icon><van-button v-if="row.task.status === 'PENDING'" size="small" type="primary" @click="openInspectionTask(row)">填写巡检</van-button></template>
+      </van-cell>
+      <van-cell-group v-if="activeInspectionTask" inset>
+        <van-cell :title="`${activeInspectionTask.assetCode} · ${activeInspectionTask.assetName}`" />
+        <van-field v-for="item in activeInspectionTask.checklist.split('\n').filter(Boolean)" :key="item" :label="item">
+          <template #input><van-radio-group v-model="inspectionAnswers[item]" direction="horizontal"><van-radio :name="true">正常</van-radio><van-radio :name="false">异常</van-radio></van-radio-group></template>
+        </van-field>
+        <van-field v-model="inspectionNote" type="textarea" label="现场备注" maxlength="1000" />
+        <van-button block type="primary" :loading="busy" @click="submitInspectionTask">提交巡检结果</van-button>
+        <van-button block plain @click="activeInspectionTask = null">取消</van-button>
+      </van-cell-group>
       <van-cell title="我的排班、技能与服务区域" />
       <van-cell-group inset>
         <van-field label="工作日"><template #input><div class="weekday-options"><van-checkbox-group v-model="selectedWeekdays" direction="horizontal"><van-checkbox v-for="day in weekdays" :key="day.day" :name="day.day">{{ day.label }}</van-checkbox></van-checkbox-group></div></template></van-field>

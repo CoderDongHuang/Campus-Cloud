@@ -12,12 +12,16 @@ const materials = ref<any[]>([])
 const workers = ref<any[]>([])
 const pendingSkills = ref<any[]>([])
 const pendingLeaves = ref<any[]>([])
+const inspectionPlans = ref<any[]>([])
+const inspectionTasks = ref<any[]>([])
+const maintenanceReminders = ref<any[]>([])
 const materialHistory = ref<any[] | null>(null)
 const pendingStockOperations = new Map<string, string>()
 const history = ref<any[] | null>(null)
 const spaceForm = ref({ parentId: undefined as number | undefined, spaceType: 'BUILDING', spaceCode: '', name: '', locationDesc: '' })
 const assetForm = ref({ spaceId: undefined as number | undefined, assetCode: '', name: '', category: '', publicFacility: true })
 const materialForm = ref({ materialCode: '', name: '', unit: '' })
+const inspectionForm = ref({ id: undefined as number | undefined, assetId: undefined as number | undefined, workerId: undefined as number | undefined, title: '', inspectionIntervalDays: 30, nextInspectionOn: '', checklist: '', maintenanceIntervalDays: undefined as number | undefined, nextMaintenanceOn: '' as string, enabled: true })
 const loading = ref(false)
 
 function formatLocalDateTime(date: Date) {
@@ -25,10 +29,17 @@ function formatLocalDateTime(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function formatLocalDate(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+inspectionForm.value.nextInspectionOn = formatLocalDate(new Date())
+
 async function load() {
   loading.value = true
   try {
-    const [requestResponse, spaceResponse, assetResponse, policyResponse, materialResponse, workerResponse, skillResponse, leaveResponse] = await Promise.all([
+    const [requestResponse, spaceResponse, assetResponse, policyResponse, materialResponse, workerResponse, skillResponse, leaveResponse, planResponse, taskResponse, reminderResponse] = await Promise.all([
       http.get('/api/v1/order/maintenance', { params: { page: 1 } }),
       http.get('/api/v1/order/maintenance/spaces'),
       http.get('/api/v1/order/maintenance/assets'),
@@ -37,6 +48,9 @@ async function load() {
       http.get('/api/v1/order/maintenance/admin/workers'),
       http.get('/api/v1/order/maintenance/admin/worker-skills/pending'),
       http.get('/api/v1/order/maintenance/admin/worker-leaves/pending'),
+      http.get('/api/v1/order/maintenance/admin/inspection-plans'),
+      http.get('/api/v1/order/maintenance/admin/inspection-tasks'),
+      http.get('/api/v1/order/maintenance/admin/maintenance-reminders', { params: { openOnly: true } }),
     ])
     requests.value = requestResponse.data.data || []
     spaces.value = spaceResponse.data.data || []
@@ -46,6 +60,9 @@ async function load() {
     workers.value = workerResponse.data.data || []
     pendingSkills.value = skillResponse.data.data || []
     pendingLeaves.value = leaveResponse.data.data || []
+    inspectionPlans.value = planResponse.data.data || []
+    inspectionTasks.value = taskResponse.data.data || []
+    maintenanceReminders.value = reminderResponse.data.data || []
   } catch (error: any) { ElMessage.error(error.message || '校园维修数据加载失败') }
   finally { loading.value = false }
 }
@@ -165,6 +182,40 @@ async function decideLeave(row: any, approved: boolean) {
   } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
 }
 
+async function saveInspectionPlan() {
+  try {
+    await http.put('/api/v1/order/maintenance/admin/inspection-plans', {
+      ...inspectionForm.value,
+      maintenanceIntervalDays: inspectionForm.value.maintenanceIntervalDays || null,
+      nextMaintenanceOn: inspectionForm.value.nextMaintenanceOn || null,
+    })
+    ElMessage.success('巡检计划已保存')
+    inspectionForm.value = { id: undefined, assetId: undefined, workerId: undefined, title: '', inspectionIntervalDays: 30, nextInspectionOn: formatLocalDate(new Date()), checklist: '', maintenanceIntervalDays: undefined, nextMaintenanceOn: '', enabled: true }
+    await load()
+  } catch (error: any) { ElMessage.error(error.message || '巡检计划保存失败') }
+}
+
+function editInspectionPlan(row: any) {
+  inspectionForm.value = { ...row, enabled: row.status === 'ACTIVE', nextMaintenanceOn: row.nextMaintenanceOn || '' }
+}
+
+async function acknowledgeMaintenance(row: any) {
+  try {
+    const answer = await ElMessageBox.prompt('填写保养完成情况', '确认完成设备保养', { inputValue: '已完成计划保养' })
+    await http.put(`/api/v1/order/maintenance/admin/maintenance-reminders/${row.id}/acknowledge`, {
+      completedOn: formatLocalDate(new Date()), note: answer.value,
+    })
+    ElMessage.success('保养提醒已关闭'); await load()
+  } catch (error: any) { if (error?.message) ElMessage.error(error.message) }
+}
+
+async function confirmInspectionRequest(row: any) {
+  try {
+    await http.put(`/api/v1/order/maintenance/admin/inspection-requests/${row.id}/confirm`, { remark: '管理员已核验维修结果' })
+    ElMessage.success('巡检异常工单已结案'); await load()
+  } catch (error: any) { ElMessage.error(error.message || '异常工单结案失败') }
+}
+
 async function loadHistory(assetId: string) {
   try { history.value = (await http.get(`/api/v1/order/maintenance/admin/assets/${assetId}/history`)).data.data || [] }
   catch (error: any) { ElMessage.error(error.message || '维修历史加载失败') }
@@ -235,6 +286,34 @@ onMounted(load)
       </el-table>
       <p class="hint">默认时限为紧急 5/15/120、高 15/30/240、普通 60/180/1440、低 240/480/4320 分钟。</p>
     </el-card>
+    <el-card header="设备巡检与预防性保养" class="section">
+      <el-form inline :model="inspectionForm">
+        <el-form-item label="设备"><el-select v-model="inspectionForm.assetId"><el-option v-for="asset in assets" :key="asset.id" :label="`${asset.assetCode} · ${asset.name}`" :value="asset.id"/></el-select></el-form-item>
+        <el-form-item label="责任师傅"><el-select v-model="inspectionForm.workerId"><el-option v-for="worker in workers" :key="worker.workerId" :label="`师傅 ${worker.workerId}`" :value="worker.workerId"/></el-select></el-form-item>
+        <el-form-item label="计划名称"><el-input v-model="inspectionForm.title" maxlength="120"/></el-form-item>
+        <el-form-item label="巡检间隔（天）"><el-input-number v-model="inspectionForm.inspectionIntervalDays" :min="1" :max="365"/></el-form-item>
+        <el-form-item label="首次巡检"><el-date-picker v-model="inspectionForm.nextInspectionOn" type="date" value-format="YYYY-MM-DD"/></el-form-item>
+        <el-form-item label="保养间隔（天）"><el-input-number v-model="inspectionForm.maintenanceIntervalDays" :min="1" :max="3650" clearable/></el-form-item>
+        <el-form-item label="下次保养"><el-date-picker v-model="inspectionForm.nextMaintenanceOn" type="date" value-format="YYYY-MM-DD" clearable/></el-form-item>
+        <el-form-item label="检查项"><el-input v-model="inspectionForm.checklist" type="textarea" placeholder="每行一个检查项"/></el-form-item>
+        <el-checkbox v-model="inspectionForm.enabled">启用计划</el-checkbox>
+        <el-button type="primary" @click="saveInspectionPlan">{{ inspectionForm.id ? '更新计划' : '新增计划' }}</el-button>
+      </el-form>
+      <el-table :data="inspectionPlans" class="section">
+        <el-table-column prop="title" label="计划"/><el-table-column prop="assetId" label="设备编号"/><el-table-column prop="workerId" label="责任师傅"/>
+        <el-table-column prop="nextInspectionOn" label="下次巡检"/><el-table-column prop="nextMaintenanceOn" label="下次保养"/><el-table-column prop="status" label="状态"/>
+        <el-table-column label="操作"><template #default="{row}"><el-button link type="primary" @click="editInspectionPlan(row)">编辑</el-button></template></el-table-column>
+      </el-table>
+      <el-table :data="inspectionTasks" class="section">
+        <el-table-column prop="assetName" label="巡检设备"/><el-table-column prop="task.scheduledOn" label="计划日期"/>
+        <el-table-column prop="task.workerId" label="师傅"/><el-table-column prop="task.status" label="结果"/>
+        <el-table-column prop="task.maintenanceRequestId" label="异常工单"/>
+      </el-table>
+      <el-table :data="maintenanceReminders" class="section">
+        <el-table-column prop="assetId" label="设备编号"/><el-table-column prop="dueOn" label="保养到期日"/><el-table-column prop="status" label="状态"/>
+        <el-table-column label="操作"><template #default="{row}"><el-button link type="success" @click="acknowledgeMaintenance(row)">确认保养完成</el-button></template></el-table-column>
+      </el-table>
+    </el-card>
     <div class="form-grid section">
       <el-card header="师傅与认证技能">
         <el-table :data="workers" size="small"><el-table-column prop="workerId" label="师傅用户编号" /></el-table>
@@ -263,6 +342,7 @@ onMounted(load)
         <el-table-column label="操作" width="160" fixed="right"><template #default="{row}">
           <el-button v-if="row.status === 'PENDING_QUOTE'" link type="primary" @click="quote(row)">报价</el-button>
           <el-button v-if="row.status === 'OPEN' || row.status === 'REWORK'" link type="primary" @click="assign(row)">派单</el-button>
+          <el-button v-if="row.requestId?.startsWith('INSP-') && row.status === 'WAIT_CONFIRM'" link type="success" @click="confirmInspectionRequest(row)">结案</el-button>
         </template></el-table-column>
       </el-table>
     </el-card>

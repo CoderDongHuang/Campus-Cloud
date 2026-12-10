@@ -226,6 +226,24 @@ rules:
           standard:
             shardingColumn: tenant_id
             shardingAlgorithmName: tenant-database
+      maintenance_inspection_plan:
+        actualDataNodes: ds${0..3}.maintenance_inspection_plan
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_inspection_task:
+        actualDataNodes: ds${0..3}.maintenance_inspection_task
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
+      maintenance_reminder:
+        actualDataNodes: ds${0..3}.maintenance_reminder
+        databaseStrategy:
+          standard:
+            shardingColumn: tenant_id
+            shardingAlgorithmName: tenant-database
     bindingTables:
       - t_order,t_order_snapshot
     shardingAlgorithms:

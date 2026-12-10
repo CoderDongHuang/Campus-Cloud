@@ -36,7 +36,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceSchedulingService.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MaintenancePaymentReminderJob.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceSchedulingService.class, MaintenanceInspectionService.class, MaintenanceInspectionJob.class, MaintenanceProcurementService.class, MaintenanceSlaJob.class, MaintenancePaymentReminderJob.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -74,6 +74,8 @@ class OrderFlowIntegrationTest {
     @Autowired AftercareService aftercare;
     @Autowired MaintenanceService maintenance;
     @Autowired MaintenanceSchedulingService scheduling;
+    @Autowired MaintenanceInspectionService inspections;
+    @Autowired MaintenanceInspectionJob maintenanceInspectionJob;
     @Autowired UserOrderClient userOrderClient;
     @Autowired MaintenanceProcurementService procurement;
     @Autowired MaintenanceSlaJob maintenanceSlaJob;
@@ -264,6 +266,37 @@ class OrderFlowIntegrationTest {
         assertThrows(BizException.class, () -> scheduling.saveMySchedules(List.of(
                 new MaintenanceSchedulingService.ScheduleInput(1, java.time.LocalTime.of(9, 0), java.time.LocalTime.of(12, 0), today, today.plusMonths(6)),
                 new MaintenanceSchedulingService.ScheduleInput(1, java.time.LocalTime.of(11, 0), java.time.LocalTime.of(13, 0), today, today.plusMonths(6)))));
+    }
+
+    @Test void inspectionPlanCreatesDailyTasksAndMaintenanceRemindersIdempotently() {
+        seedMaintenanceAssets();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        identity(10L, 3L, "ADMIN");
+        var plan = inspections.savePlan(new MaintenanceInspectionService.PlanInput(null, 201L, 9L, "热水器月检", 7,
+                today, "外观完好\n运行正常", 90, today.plusDays(20), true));
+
+        maintenanceInspectionJob.scanDuePlans();
+        maintenanceInspectionJob.scanDuePlans();
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_inspection_task WHERE plan_id=?", Integer.class, plan.getId()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_reminder WHERE plan_id=?", Integer.class, plan.getId()));
+
+        identity(9L, 3L, "WORKER");
+        var task = inspections.myTasks().get(0).task();
+        var input = new MaintenanceInspectionService.SubmitInput(List.of(
+                new MaintenanceInspectionService.CheckAnswer("外观完好", true, ""),
+                new MaintenanceInspectionService.CheckAnswer("运行正常", false, "运行噪声异常")), "现场复核发现问题");
+        var completed = inspections.submit(task.getId(), input);
+        assertEquals("ABNORMAL", completed.getStatus());
+        assertNotNull(completed.getMaintenanceRequestId());
+        assertEquals(completed.getId(), inspections.submit(task.getId(), input).getId());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_request WHERE request_id=?", Integer.class, "INSP-" + task.getId()));
+
+        identity(10L, 3L, "ADMIN");
+        var reminder = inspections.reminders(true).get(0);
+        var ack = new MaintenanceInspectionService.ReminderDecision(today, "已完成保养");
+        assertEquals("ACKNOWLEDGED", inspections.acknowledge(reminder.getId(), ack).getStatus());
+        assertEquals(today.plusDays(90), jdbc.queryForObject("SELECT next_maintenance_on FROM maintenance_inspection_plan WHERE id=?", LocalDate.class, plan.getId()));
+        assertTrue(inspections.reminders(true).isEmpty());
     }
 
     @Test void publicFacilityRepairIsSchoolFundedAndPrivateRepairUsesSimulatedPayment() {
