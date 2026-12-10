@@ -324,6 +324,12 @@ public class MaintenanceService {
         return refreshSlaForCurrentTenant();
     }
 
+    @Transactional
+    public boolean escalateScheduled(Long requestId) {
+        MaintenanceRequest request = lockRequest(requestId);
+        return refreshSla(request);
+    }
+
     private int refreshSlaForCurrentTenant() {
         List<MaintenanceRequest> pending = requests.selectList(new LambdaQueryWrapper<MaintenanceRequest>()
                 .notIn(MaintenanceRequest::getStatus, "COMPLETED", "CANCELED", "PENDING_QUOTE", "PENDING_PAYMENT"));
@@ -333,6 +339,7 @@ public class MaintenanceService {
     }
 
     private boolean refreshSla(MaintenanceRequest request) {
+        request = lockRequest(request.getId());
         LocalDateTime now = LocalDateTime.now();
         int level = 0;
         if (request.getRespondedAt() == null && now.isAfter(request.getResponseDueAt())) level = 1;
@@ -405,7 +412,7 @@ public class MaintenanceService {
         MaintenanceLog entry = new MaintenanceLog();
         entry.setId(ids.nextId());
         entry.setRequestId(request.getId());
-        entry.setActorId(AccessGuard.userId());
+        entry.setActorId(UserContext.currentUserId() == null ? 0L : AccessGuard.userId());
         entry.setAction(action);
         entry.setFromStatus(from);
         entry.setToStatus(to);

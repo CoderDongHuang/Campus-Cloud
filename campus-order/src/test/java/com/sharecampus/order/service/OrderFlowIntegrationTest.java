@@ -34,7 +34,7 @@ class OrderFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.order.mapper")
-    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MybatisPlusConfig.class})
+    @Import({OrderService.class, AftercareService.class, MaintenanceService.class, MaintenanceSlaJob.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -70,6 +70,7 @@ class OrderFlowIntegrationTest {
     @Autowired OrderService service;
     @Autowired AftercareService aftercare;
     @Autowired MaintenanceService maintenance;
+    @Autowired MaintenanceSlaJob maintenanceSlaJob;
     @Autowired JdbcTemplate jdbc;
     @Autowired com.sharecampus.order.feign.TenantPolicyClient policy;
     @Autowired com.sharecampus.order.feign.ProductOrderClient product;
@@ -288,6 +289,22 @@ class OrderFlowIntegrationTest {
         var updated = (com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(repair.getId()).get("request");
         assertEquals("BREACHED", updated.getSlaState());
         assertEquals(3, updated.getEscalationLevel());
+    }
+
+    @Test void scheduledMaintenanceSlaScanEscalatesOnceWithSystemAuditActor() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("scheduled-sla-request-01", 201L);
+        jdbc.update("UPDATE maintenance_request SET response_due_at=?,arrival_due_at=?,resolution_due_at=? WHERE id=?",
+                LocalDateTime.now().minusMinutes(4), LocalDateTime.now().minusMinutes(3), LocalDateTime.now().minusMinutes(2), repair.getId());
+
+        maintenanceSlaJob.scanOverdueRequests();
+        maintenanceSlaJob.scanOverdueRequests();
+
+        var updated = (com.sharecampus.order.entity.MaintenanceRequest) maintenance.detail(repair.getId()).get("request");
+        assertEquals("BREACHED", updated.getSlaState());
+        assertEquals(3, updated.getEscalationLevel());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_log WHERE request_id=? AND action='SLA_ESCALATE'", Integer.class, repair.getId()));
+        assertEquals(0L, jdbc.queryForObject("SELECT actor_id FROM maintenance_log WHERE request_id=? AND action='SLA_ESCALATE'", Long.class, repair.getId()));
     }
 
     @Test void assetMaintenanceHistoryIsSchoolAdminOnlyAndTenantScoped() {
