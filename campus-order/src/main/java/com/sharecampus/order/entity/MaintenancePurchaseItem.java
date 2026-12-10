@@ -16,6 +16,11 @@ public class MaintenancePurchaseItem extends BaseEntity {
     private String materialName;
     private String unit;
     private Integer quantity;
+    private Integer receivedQuantity;
+    private Integer rejectedQuantity;
+    private Long quoteId;
+    private String quoteNo;
+    private Integer quoteLeadDays;
     private BigDecimal unitPrice;
     private BigDecimal lineAmount;
     private String stockOperationId;

@@ -23,6 +23,7 @@ import com.sharecampus.common.mybatis.MybatisPlusConfig;
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -319,6 +320,68 @@ class OrderFlowIntegrationTest {
         assertEquals(1, maintenance.materials().get(0).getStockQuantity());
     }
 
+    @Test void maintenanceMaterialCostUsesWeightedAverageAndSnapshotsWorkOrderCosts() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("material-cost-request-01", 201L);
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("COST-FUSE", "成本测试保险丝", "个");
+        maintenance.restockMaterial(material.getId(), "material-cost-stock-01", 2, "期初补库", new BigDecimal("2.00"));
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "COST-SUP", "成本供应商", "联系人", "13800138000", null, "ACTIVE"));
+        var purchase = procurement.create(new MaintenanceProcurementService.PurchaseInput("material-cost-purchase-01",
+                supplier.getId(), null, List.of(new MaintenanceProcurementService.PurchaseLine(
+                material.getId(), 2, new BigDecimal("4.00")))));
+        procurement.receive(purchase.getId());
+
+        var cost = maintenance.materialCost(material.getId());
+        assertEquals(0, new BigDecimal("3.0000").compareTo(cost.averageUnitCost()));
+        assertEquals(0, new BigDecimal("12.00").compareTo(cost.stockValue()));
+        identity(7L, 3L, "STUDENT");
+        assertThrows(BizException.class, () -> maintenance.materialCost(material.getId()));
+
+        identity(10L, 3L, "ADMIN");
+        maintenance.assign(repair.getId(), 9L);
+        identity(9L, 3L, "WORKER");
+        maintenance.accept(repair.getId());
+        maintenance.checkin(repair.getId(), "到场", "cost.jpg");
+        maintenance.consumeMaterial(repair.getId(), "material-cost-use-0001", material.getId(), 1, "维修领用");
+        maintenance.returnMaterial(repair.getId(), "material-cost-return-01", material.getId(), 1, "余料退回");
+
+        assertEquals(0, new BigDecimal("3.0000").compareTo(jdbc.queryForObject(
+                "SELECT unit_cost FROM maintenance_material_log WHERE operation_id=?", BigDecimal.class, "material-cost-use-0001")));
+        assertEquals(0, new BigDecimal("3.00").compareTo(jdbc.queryForObject(
+                "SELECT total_cost FROM maintenance_material_log WHERE operation_id=?", BigDecimal.class, "material-cost-use-0001")));
+        assertEquals(0, new BigDecimal("3.0000").compareTo(jdbc.queryForObject(
+                "SELECT unit_cost FROM maintenance_material_log WHERE operation_id=?", BigDecimal.class, "material-cost-return-01")));
+        assertEquals(4, maintenance.materials().get(0).getStockQuantity());
+        identity(10L, 3L, "ADMIN");
+        assertEquals(0, new BigDecimal("3.0000").compareTo(maintenance.materialCost(material.getId()).averageUnitCost()));
+    }
+
+    @Test void procurementContractsAreTenantScopedAndSnapshottedOnReceipt() {
+        identity(10L, 3L, "ADMIN");
+        var material = maintenance.createMaterial("CONTRACT-FUSE", "合同测试材料", "个");
+        var supplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "CONTRACT-SUP", "合同供应商", "联系人", "13800138000", null, "ACTIVE"));
+        var contract = procurement.saveContract(null, new MaintenanceProcurementService.ContractInput(
+                supplier.getId(), "CTR-2026-01", "维修材料年度合同", LocalDate.now().minusDays(1),
+                LocalDate.now().plusDays(30), 15, "验收入库后 15 天结算", "ACTIVE"));
+        var input = new MaintenanceProcurementService.PurchaseInput("contract-purchase-0001", supplier.getId(),
+                "合同采购", List.of(new MaintenanceProcurementService.PurchaseLine(material.getId(), 2, new BigDecimal("5.00"))), contract.getId());
+        var purchase = procurement.create(input);
+        assertEquals(contract.getId(), purchase.getContractId());
+        assertEquals("CTR-2026-01", purchase.getContractNo());
+        procurement.receive(purchase.getId());
+        var received = procurement.detail(purchase.getId()).purchase();
+        assertEquals(LocalDate.now().plusDays(15), received.getPaymentDueOn());
+        assertThrows(BizException.class, () -> procurement.saveContract(null, new MaintenanceProcurementService.ContractInput(
+                supplier.getId(), "CTR-2026-02", "无效合同", LocalDate.now().plusDays(2), LocalDate.now().plusDays(1),
+                0, "日期错误", "ACTIVE")));
+        identity(10L, 4L, "ADMIN");
+        assertTrue(procurement.contracts(null, 1).getRecords().isEmpty());
+        assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
+    }
+
     @Test void concurrentMaterialConsumptionCannotOversellLastUnit() throws Exception {
         seedMaintenanceAssets();
         var firstRepair = createMaintenance("material-race-request-01", 201L);
@@ -590,6 +653,618 @@ class OrderFlowIntegrationTest {
                 new MaintenanceProcurementService.PurchaseLine(first.getId(), 3, new BigDecimal("2.50")),
                 new MaintenanceProcurementService.PurchaseLine(second.getId(), 2, new BigDecimal("8.00"))));
         return new ProcurementFixture(supplier.getId(), first.getId(), second.getId(), input, procurement.create(input).getId());
+    }
+
+    private MaintenanceProcurementService.ReceiptInput receiptInput(String requestId, String note,
+            MaintenanceProcurementService.ReceiptLine... lines) {
+        return new MaintenanceProcurementService.ReceiptInput(requestId, note, List.of(lines));
+    }
+
+    private MaintenanceQuote createQuote(ProcurementFixture fixture, String number, String price,
+                                         int minimum, int leadDays, LocalDate from, LocalDate until) {
+        return procurement.createQuote(new MaintenanceProcurementService.QuoteInput(fixture.supplierId(),
+                fixture.firstMaterialId(), number, new BigDecimal(price), minimum, leadDays, from, until, "含税到校价"));
+    }
+
+    @Test void partialReceiptsRecordRejectionsReplaceDeliveriesAndStartTermsOnlyWhenComplete() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var contract = procurement.saveContract(null, new MaintenanceProcurementService.ContractInput(
+                fixture.supplierId(), "RECEIPT-TERMS", "验收账期", today, today.plusYears(1), 15, "验收后结算", "ACTIVE"));
+        var purchase = procurement.create(new MaintenanceProcurementService.PurchaseInput("partial-receipt-purchase",
+                fixture.supplierId(), "分批送达", fixture.input().lines(), contract.getId(), today));
+        var detail = procurement.detail(purchase.getId());
+        var first = detail.items().get(0);
+        var second = detail.items().get(1);
+        var batch = receiptInput("partial-receipt-first", "一件破损退回", new MaintenanceProcurementService.ReceiptLine(first.getId(), 1, 1));
+        procurement.receiveLines(purchase.getId(), batch);
+        procurement.receiveLines(purchase.getId(), batch);
+        detail = procurement.detail(purchase.getId());
+        assertEquals("PARTIAL", detail.purchase().getStatus());
+        assertNull(detail.purchase().getPaymentDueOn());
+        assertNull(detail.purchase().getReceivedAt());
+        assertEquals(1, detail.receipts().size());
+        assertEquals(1, detail.items().get(0).getReceivedQuantity());
+        assertEquals(1, detail.items().get(0).getRejectedQuantity());
+        assertEquals(1, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, first.getMaterialId()));
+        assertEquals(new BigDecimal("2.5000"), jdbc.queryForObject("SELECT average_unit_cost FROM maintenance_material WHERE id=?", BigDecimal.class, first.getMaterialId()));
+        assertThrows(BizException.class, () -> procurement.cancel(purchase.getId(), "已有到货"));
+        assertThrows(BizException.class, () -> procurement.recordPayment(purchase.getId(),
+                new MaintenanceProcurementService.PaymentInput("partial-payment-request", BigDecimal.ONE, "REF", null)));
+        procurement.receiveLines(purchase.getId(), receiptInput("partial-receipt-final", "补送合格", new MaintenanceProcurementService.ReceiptLine(first.getId(), 2, 0),
+                new MaintenanceProcurementService.ReceiptLine(second.getId(), 2, 0)));
+        procurement.receiveLines(purchase.getId(), batch);
+        detail = procurement.detail(purchase.getId());
+        assertEquals("RECEIVED", detail.purchase().getStatus());
+        assertEquals(today.plusDays(15), detail.purchase().getPaymentDueOn());
+        assertEquals(2, detail.receipts().size());
+        assertEquals(3, detail.receiptLines().size());
+        assertEquals(3, detail.items().get(0).getReceivedQuantity());
+        assertEquals(1, detail.items().get(0).getRejectedQuantity());
+        assertEquals(3, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, first.getMaterialId()));
+        assertEquals(1, procurement.performance(fixture.supplierId()).summary().getOnTimeCount());
+    }
+
+    @Test void allRejectedBatchesAndFullRemainingReceiptPreserveStockAndLegacyShortIds() {
+        var fixture = preparePurchase();
+        var first = procurement.detail(fixture.purchaseId()).items().get(0);
+        for (int index = 0; index < 2; index++) procurement.receiveLines(fixture.purchaseId(),
+                receiptInput("rejected-batch-request-" + index, "整批退回", new MaintenanceProcurementService.ReceiptLine(first.getId(), 0, 3)));
+        assertEquals(0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, first.getMaterialId()));
+        assertEquals(6, procurement.detail(fixture.purchaseId()).items().get(0).getRejectedQuantity());
+        procurement.receive(fixture.purchaseId());
+        procurement.receive(fixture.purchaseId());
+        assertEquals(3, procurement.detail(fixture.purchaseId()).receipts().size());
+        assertEquals(3, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, first.getMaterialId()));
+        var other = procurement.create(new MaintenanceProcurementService.PurchaseInput("legacy-short-id-request",
+                fixture.supplierId(), null, fixture.input().lines()));
+        jdbc.update("UPDATE maintenance_purchase_item SET purchase_id=1 WHERE purchase_id=?", other.getId());
+        jdbc.update("UPDATE maintenance_purchase SET id=1 WHERE id=?", other.getId());
+        assertEquals("RECEIVED", procurement.receive(1L).getStatus());
+    }
+
+    @Test void receiptValidationRejectsOverdeliveryForeignDuplicatesAndChangedRetries() {
+        var fixture = preparePurchase();
+        var item = procurement.detail(fixture.purchaseId()).items().get(0);
+        var valid = new MaintenanceProcurementService.ReceiptLine(item.getId(), 1, 0);
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), null));
+        for (var line : List.of(new MaintenanceProcurementService.ReceiptLine(item.getId(), -1, 0),
+                new MaintenanceProcurementService.ReceiptLine(item.getId(), 0, 0),
+                new MaintenanceProcurementService.ReceiptLine(item.getId(), 2, 2),
+                new MaintenanceProcurementService.ReceiptLine(item.getId(), null, 0),
+                new MaintenanceProcurementService.ReceiptLine(99999L, 1, 0))) {
+            assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), receiptInput("invalid-receipt-request", null, line)));
+        }
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), receiptInput("duplicate-receipt-request", null, valid, valid)));
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), receiptInput("rejected-receipt-request", " ",
+                new MaintenanceProcurementService.ReceiptLine(item.getId(), 0, 1))));
+        var original = receiptInput("valid-receipt-request", null, valid);
+        procurement.receiveLines(fixture.purchaseId(), original);
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), receiptInput(original.requestId(), "变更说明", valid)));
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), receiptInput(original.requestId(), null,
+                new MaintenanceProcurementService.ReceiptLine(item.getId(), 2, 0))));
+        identity(11L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), original));
+        identity(10L, 3L, "ADMIN");
+        assertEquals(1, procurement.detail(fixture.purchaseId()).receipts().size());
+    }
+
+    @Test void partialReceiptFailureRollsBackBatchCountersStockAndCosts() {
+        var fixture = preparePurchase();
+        var items = procurement.detail(fixture.purchaseId()).items();
+        jdbc.update("UPDATE maintenance_material SET stock_quantity=? WHERE id=?", Integer.MAX_VALUE, fixture.secondMaterialId());
+        var input = receiptInput("rollback-receipt-request", null,
+                new MaintenanceProcurementService.ReceiptLine(items.get(0).getId(), 1, 0),
+                new MaintenanceProcurementService.ReceiptLine(items.get(1).getId(), 1, 0));
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), input));
+        assertEquals(0, procurement.detail(fixture.purchaseId()).receipts().size());
+        assertEquals(0, procurement.detail(fixture.purchaseId()).items().get(0).getReceivedQuantity());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM maintenance_material_log", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        jdbc.update("UPDATE maintenance_material SET stock_quantity=0 WHERE id=?", fixture.secondMaterialId());
+        assertEquals("PARTIAL", procurement.receiveLines(fixture.purchaseId(), input).getStatus());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void concurrentReceiptBatchesSerializeDuplicatesAndOverdelivery(boolean sameRequest) throws Exception {
+        var fixture = preparePurchase();
+        var itemId = procurement.detail(fixture.purchaseId()).items().get(0).getId();
+        var executor = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            var futures = new ArrayList<Future<Boolean>>();
+            for (int index = 0; index < 2; index++) {
+                String request = "concurrent-receipt-request-" + (sameRequest ? 0 : index);
+                futures.add(executor.submit(() -> {
+                    identity(10L, 3L, "ADMIN");
+                    try {
+                        start.await();
+                        procurement.receiveLines(fixture.purchaseId(), receiptInput(request, null,
+                                new MaintenanceProcurementService.ReceiptLine(itemId, 2, 0)));
+                        return true;
+                    } catch (BizException expected) { return false; }
+                    finally { UserContext.clear(); }
+                }));
+            }
+            start.countDown();
+            int successes = 0;
+            for (var future : futures) if (future.get(15, TimeUnit.SECONDS)) successes++;
+            assertEquals(sameRequest ? 2 : 1, successes);
+            assertEquals(1, procurement.detail(fixture.purchaseId()).receipts().size());
+            assertEquals(2, jdbc.queryForObject("SELECT stock_quantity FROM maintenance_material WHERE id=?", Integer.class, fixture.firstMaterialId()));
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test void quoteComparisonUsesDateMinimumPriceLeadTimeAndPagination() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var slow = createQuote(fixture, "SLOW", "2.50", 3, 5, today, today);
+        var fast = createQuote(fixture, "FAST", "2.50", 3, 1, today, today);
+        createQuote(fixture, "CHEAP-BULK", "1.00", 4, 1, today, today);
+        createQuote(fixture, "EXPIRED", "0.10", 1, 0, today.minusDays(2), today.minusDays(1));
+        createQuote(fixture, "FUTURE", "0.10", 1, 0, today.plusDays(1), today.plusDays(2));
+        var disabled = createQuote(fixture, "DISABLED", "0.10", 1, 0, today, today);
+        procurement.quoteStatus(disabled.getId(), "DISABLED");
+        var compared = procurement.compareQuotes(fixture.firstMaterialId(), 3, 1);
+        assertEquals(List.of(fast.getId(), slow.getId()), compared.getRecords().stream().map(MaintenanceQuote::getId).toList());
+        assertEquals(new BigDecimal("7.50"), compared.getRecords().get(0).getTotalAmount());
+        assertEquals(3, procurement.compareQuotes(fixture.firstMaterialId(), 4, 1).getTotal());
+        for (int index = 0; index < 21; index++) createQuote(fixture, "PAGE-" + index, "3.00", 1, 1, today, today);
+        assertEquals(20, procurement.compareQuotes(fixture.firstMaterialId(), 3, 1).getRecords().size());
+        assertEquals(3, procurement.compareQuotes(fixture.firstMaterialId(), 3, 2).getRecords().size());
+        assertEquals(20, procurement.quotes(fixture.supplierId(), fixture.firstMaterialId(), 1).getRecords().size());
+        assertThrows(BizException.class, () -> procurement.compareQuotes(fixture.firstMaterialId(), 0, 1));
+        assertThrows(BizException.class, () -> procurement.compareQuotes(fixture.firstMaterialId(), 1, 0));
+    }
+
+    @Test void quotedPurchaseSnapshotsPriceAndInferredDeliveryAndRetriesAfterQuoteDisabled() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var quote = createQuote(fixture, "SNAPSHOT", "2.50", 3, 5, today, today);
+        var input = new MaintenanceProcurementService.PurchaseInput("quoted-purchase-request", fixture.supplierId(), null,
+                List.of(new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 3, new BigDecimal("2.50"), quote.getId())));
+        var purchase = procurement.create(input);
+        assertEquals(today.plusDays(5), purchase.getExpectedDeliveryOn());
+        assertNull(purchase.getRequestedDeliveryOn());
+        assertEquals("SNAPSHOT", procurement.detail(purchase.getId()).items().get(0).getQuoteNo());
+        procurement.quoteStatus(quote.getId(), "DISABLED");
+        assertEquals(purchase.getId(), procurement.create(input).getId());
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "disabled-quote-request", fixture.supplierId(), null, input.lines())));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                input.requestId(), fixture.supplierId(), null, input.lines(), null, today.plusDays(5))));
+        procurement.receive(purchase.getId());
+        assertEquals(new BigDecimal("2.5000"), jdbc.queryForObject("SELECT average_unit_cost FROM maintenance_material WHERE id=?", BigDecimal.class, fixture.firstMaterialId()));
+    }
+
+    @Test void quoteValidationAndPurchaseLinkRequireMatchingSupplierMaterialQuantityPriceAndDate() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var quote = createQuote(fixture, "VALIDATE", "2.50", 3, 0, today, today);
+        assertThrows(BizException.class, () -> createQuote(fixture, "VALIDATE", "2.50", 3, 0, today, today));
+        for (String price : List.of("-1", "1.001", "1000000")) assertThrows(BizException.class,
+                () -> createQuote(fixture, "BAD-PRICE", price, 1, 0, today, today));
+        assertThrows(BizException.class, () -> createQuote(fixture, "BAD-MIN", "1", 0, 0, today, today));
+        assertThrows(BizException.class, () -> createQuote(fixture, "BAD-LEAD", "1", 1, 366, today, today));
+        assertThrows(BizException.class, () -> createQuote(fixture, "BAD-DATE", "1", 1, 0, today, today.minusDays(1)));
+        for (var line : List.of(new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 2, new BigDecimal("2.50"), quote.getId()),
+                new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 3, new BigDecimal("2.51"), quote.getId()),
+                new MaintenanceProcurementService.PurchaseLine(fixture.secondMaterialId(), 3, new BigDecimal("2.50"), quote.getId()))) {
+            assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                    "mismatched-quote-request", fixture.supplierId(), null, List.of(line))));
+        }
+        var another = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput("OTHER", "另一供应商", "联系人", "13800138000", null, "ACTIVE"));
+        var validLine = List.of(new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 3, new BigDecimal("2.50"), quote.getId()));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput("wrong-supplier-request", another.getId(), null, validLine)));
+        assertThrows(BizException.class, () -> procurement.create(new MaintenanceProcurementService.PurchaseInput("past-delivery-request", fixture.supplierId(), null, validLine, null, today.minusDays(1))));
+        var input = new MaintenanceProcurementService.PurchaseInput("explicit-delivery-request", fixture.supplierId(), null, validLine, null, today.plusDays(2));
+        assertEquals(today.plusDays(2), procurement.create(input).getExpectedDeliveryOn());
+        assertEquals(procurement.create(input).getId(), procurement.create(input).getId());
+    }
+
+    @Test void performanceAggregatesEachPurchaseOnceAndUsesCompletedDeliveryDateBoundaries() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var first = procurement.detail(fixture.purchaseId()).items().get(0);
+        procurement.receiveLines(fixture.purchaseId(), receiptInput("performance-receipt-request", "退一件", new MaintenanceProcurementService.ReceiptLine(first.getId(), 1, 1)));
+        procurement.receive(fixture.purchaseId());
+        jdbc.update("UPDATE maintenance_purchase SET expected_delivery_on=?,received_at=? WHERE id=?", today, today.atTime(23, 59), fixture.purchaseId());
+        var late = procurement.create(new MaintenanceProcurementService.PurchaseInput("performance-late-request", fixture.supplierId(), null, fixture.input().lines()));
+        procurement.receive(late.getId());
+        jdbc.update("UPDATE maintenance_purchase SET expected_delivery_on=?,received_at=? WHERE id=?", today.minusDays(1), today.atStartOfDay(), late.getId());
+        var pending = procurement.create(new MaintenanceProcurementService.PurchaseInput("performance-open-request", fixture.supplierId(), null, fixture.input().lines()));
+        jdbc.update("UPDATE maintenance_purchase SET expected_delivery_on=? WHERE id=?", today.minusDays(1), pending.getId());
+        var cancelled = procurement.create(new MaintenanceProcurementService.PurchaseInput("performance-cancel-request", fixture.supplierId(), null, fixture.input().lines()));
+        procurement.cancel(cancelled.getId(), "取消");
+        var summary = procurement.performance(fixture.supplierId()).summary();
+        assertEquals(4, summary.getPurchaseCount());
+        assertEquals(2, summary.getReceivedCount());
+        assertEquals(1, summary.getOpenCount());
+        assertEquals(1, summary.getCancelledCount());
+        assertEquals(new BigDecimal("70.50"), summary.getOrderedAmount());
+        assertEquals(10, summary.getAcceptedQuantity());
+        assertEquals(1, summary.getRejectedQuantity());
+        assertEquals(new BigDecimal("0.9091"), summary.getAcceptanceRate());
+        assertEquals(2, summary.getOnTimeEligibleCount());
+        assertEquals(new BigDecimal("0.5000"), summary.getOnTimeRate());
+        assertEquals(1, summary.getOverduePurchaseCount());
+        jdbc.update("UPDATE maintenance_purchase SET is_deleted=1 WHERE id=?", late.getId());
+        jdbc.update("UPDATE maintenance_purchase_item SET is_deleted=1 WHERE id=?", first.getId());
+        summary = procurement.performance(fixture.supplierId()).summary();
+        assertEquals(3, summary.getPurchaseCount());
+        assertEquals(2, summary.getAcceptedQuantity());
+        assertEquals(0, summary.getRejectedQuantity());
+    }
+
+    @Test void procurementDeliveryFeaturesEnforceAdminTenantSoftDeletionAndEmptyPerformanceSamples() {
+        var fixture = preparePurchase();
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var quote = createQuote(fixture, "TENANT", "1.00", 1, 0, today, today);
+        var itemId = procurement.detail(fixture.purchaseId()).items().get(0).getId();
+        var batch = receiptInput("tenant-receipt-request", null, new MaintenanceProcurementService.ReceiptLine(itemId, 1, 0));
+        var summary = procurement.performance(fixture.supplierId()).summary();
+        assertNull(summary.getAcceptanceRate());
+        assertNull(summary.getOnTimeRate());
+        for (String role : List.of("STUDENT", "WORKER")) {
+            identity(10L, 3L, role);
+            assertThrows(BizException.class, () -> procurement.performance(fixture.supplierId()));
+            assertThrows(BizException.class, () -> procurement.compareQuotes(fixture.firstMaterialId(), 1, 1));
+            assertThrows(BizException.class, () -> procurement.quotes(null, null, 1));
+            assertThrows(BizException.class, () -> createQuote(fixture, "FORBIDDEN", "1", 1, 0, today, today));
+            assertThrows(BizException.class, () -> procurement.quoteStatus(quote.getId(), "DISABLED"));
+            assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), batch));
+        }
+        identity(10L, 4L, "ADMIN");
+        assertTrue(procurement.compareQuotes(fixture.firstMaterialId(), 1, 1).getRecords().isEmpty());
+        assertTrue(procurement.quotes(null, null, 1).getRecords().isEmpty());
+        assertThrows(BizException.class, () -> procurement.performance(fixture.supplierId()));
+        assertThrows(BizException.class, () -> procurement.receiveLines(fixture.purchaseId(), batch));
+        assertThrows(BizException.class, () -> procurement.quoteStatus(quote.getId(), "DISABLED"));
+        identity(10L, 3L, "ADMIN");
+        jdbc.update("UPDATE maintenance_quote SET is_deleted=1 WHERE id=?", quote.getId());
+        assertEquals(0, procurement.compareQuotes(fixture.firstMaterialId(), 1, 1).getTotal());
+        jdbc.update("UPDATE maintenance_supplier SET status='DISABLED' WHERE id=?", fixture.supplierId());
+        assertEquals(1, procurement.performance(fixture.supplierId()).summary().getPurchaseCount());
+    }
+
+    @Test void procurementPaymentsAccumulateAndRetryAfterFullPaymentWithoutDuplicating() throws Exception {
+        var fixture = preparePurchase();
+        procurement.receive(fixture.purchaseId());
+        assertEquals("UNPAID", procurement.detail(fixture.purchaseId()).purchase().getPaymentStatus());
+        var first = new MaintenanceProcurementService.PaymentInput("payment-request-0001", new BigDecimal("10.00"), "BANK-001", "首款");
+        var payment = procurement.recordPayment(fixture.purchaseId(), first);
+        assertEquals(payment.getId(), procurement.recordPayment(fixture.purchaseId(), first).getId());
+        var partial = procurement.detail(fixture.purchaseId());
+        assertEquals("PARTIAL", partial.purchase().getPaymentStatus());
+        assertEquals(new BigDecimal("10.00"), partial.purchase().getPaidAmount());
+        assertEquals(new BigDecimal("13.50"), partial.remainingAmount());
+        assertEquals(1, partial.payments().size());
+        var second = new MaintenanceProcurementService.PaymentInput("payment-request-0002", new BigDecimal("13.50"), "BANK-002", "尾款");
+        procurement.recordPayment(fixture.purchaseId(), second);
+        assertEquals(payment.getId(), procurement.recordPayment(fixture.purchaseId(), first).getId());
+        var paid = procurement.detail(fixture.purchaseId());
+        assertEquals("PAID", paid.purchase().getPaymentStatus());
+        assertEquals(new BigDecimal("0.00"), paid.remainingAmount());
+        assertEquals(2, paid.payments().size());
+        assertEquals(10L, paid.payments().get(0).getRecorderId());
+        assertNotNull(paid.payments().get(0).getCreateTime());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().valueToTree(paid);
+        assertEquals("PAID", json.path("purchase").path("paymentStatus").asText());
+        assertEquals("PAID", procurement.purchases("RECEIVED", 1).getRecords().get(0).getPaymentStatus());
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput("payment-request-0003", BigDecimal.ONE, "BANK-003", null)));
+        assertEquals(2, procurement.detail(fixture.purchaseId()).payments().size());
+    }
+
+    @Test void procurementPaymentRejectsInvalidAmountsReferencesAndChangedRetries() {
+        var fixture = preparePurchase();
+        procurement.receive(fixture.purchaseId());
+        for (BigDecimal amount : Arrays.asList(null, BigDecimal.ZERO, new BigDecimal("-1"),
+                new BigDecimal("1.001"), new BigDecimal("23.51"), new BigDecimal("99999999999999999999"))) {
+            assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                    new MaintenanceProcurementService.PaymentInput("payment-invalid-amount", amount, "INVALID", null)));
+        }
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), null));
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput("short", BigDecimal.ONE, "BANK", null)));
+        for (String reference : Arrays.asList(null, " ", "x".repeat(101))) {
+            assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                    new MaintenanceProcurementService.PaymentInput("payment-invalid-reference", BigDecimal.ONE, reference, null)));
+        }
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput("payment-invalid-note", BigDecimal.ONE, "BANK", "x".repeat(501))));
+        var first = new MaintenanceProcurementService.PaymentInput("payment-request-0001", BigDecimal.ONE, " BANK-001 ", null);
+        procurement.recordPayment(fixture.purchaseId(), first);
+        assertEquals("BANK-001", procurement.detail(fixture.purchaseId()).payments().get(0).getPaymentReference());
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.TEN, "BANK-001", null)));
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.ONE, "BANK-002", null)));
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput(first.requestId(), BigDecimal.ONE, "BANK-001", "修改备注")));
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(),
+                new MaintenanceProcurementService.PaymentInput("payment-request-0002", BigDecimal.ONE, "BANK-001", null)));
+        identity(11L, 3L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), first));
+        assertEquals(new BigDecimal("1.00"), procurement.detail(fixture.purchaseId()).purchase().getPaidAmount());
+        assertEquals(1, procurement.detail(fixture.purchaseId()).payments().size());
+    }
+
+    @Test void procurementPaymentRequiresReceiptAdminAndSameTenant() {
+        var fixture = preparePurchase();
+        var payment = new MaintenanceProcurementService.PaymentInput("payment-request-0001", BigDecimal.ONE, "BANK-001", null);
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), payment));
+        assertNull(procurement.detail(fixture.purchaseId()).purchase().getPaymentStatus());
+        procurement.cancel(fixture.purchaseId(), "取消备货");
+        assertThrows(BizException.class, () -> procurement.recordPayment(fixture.purchaseId(), payment));
+        var purchase = procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "purchase-payment-received", fixture.supplierId(), null, fixture.input().lines()));
+        procurement.receive(purchase.getId());
+        procurement.recordPayment(purchase.getId(), payment);
+        for (String role : List.of("STUDENT", "WORKER")) {
+            identity(10L, 3L, role);
+            assertThrows(BizException.class, () -> procurement.recordPayment(purchase.getId(), payment));
+            assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
+        }
+        identity(10L, 4L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.recordPayment(purchase.getId(), payment));
+        assertThrows(BizException.class, () -> procurement.detail(purchase.getId()));
+        assertTrue(procurement.purchases(null, 1).getRecords().isEmpty());
+        identity(10L, 3L, "ADMIN");
+        assertEquals(1, procurement.detail(purchase.getId()).payments().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void procurementConcurrentPaymentsSerializeRetriesAndPreventOverpayment(boolean sameRequest) throws Exception {
+        var fixture = preparePurchase();
+        procurement.receive(fixture.purchaseId());
+        var first = new MaintenanceProcurementService.PaymentInput("payment-concurrent-0001", new BigDecimal("15.00"), "BANK-001", null);
+        var second = sameRequest ? first : new MaintenanceProcurementService.PaymentInput(
+                "payment-concurrent-0002", new BigDecimal("15.00"), "BANK-002", null);
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var firstResult = executor.submit(() -> paymentAtSameTime(start, fixture.purchaseId(), first));
+            var secondResult = executor.submit(() -> paymentAtSameTime(start, fixture.purchaseId(), second));
+            start.countDown();
+            int successes = (firstResult.get(15, TimeUnit.SECONDS) ? 1 : 0) + (secondResult.get(15, TimeUnit.SECONDS) ? 1 : 0);
+            assertEquals(sameRequest ? 2 : 1, successes);
+        } finally { executor.shutdownNow(); }
+        var detail = procurement.detail(fixture.purchaseId());
+        assertEquals(new BigDecimal("15.00"), detail.purchase().getPaidAmount());
+        assertEquals(new BigDecimal("8.50"), detail.remainingAmount());
+        assertEquals(1, detail.payments().size());
+    }
+
+    private boolean paymentAtSameTime(CountDownLatch start, Long purchaseId,
+                                      MaintenanceProcurementService.PaymentInput input) throws InterruptedException {
+        identity(10L, 3L, "ADMIN");
+        try {
+            start.await();
+            procurement.recordPayment(purchaseId, input);
+            return true;
+        } catch (BizException rejected) {
+            return false;
+        } finally { UserContext.clear(); }
+    }
+
+    @Test void procurementPaymentRollbackRestoresLedgerAndBalanceAndAllowsRetry() {
+        var fixture = preparePurchase();
+        procurement.receive(fixture.purchaseId());
+        var payment = new MaintenanceProcurementService.PaymentInput("payment-rollback-0001", BigDecimal.TEN, "BANK-001", null);
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                new DataSourceTransactionManager(jdbc.getDataSource()));
+        transaction.executeWithoutResult(status -> {
+            procurement.recordPayment(fixture.purchaseId(), payment);
+            status.setRollbackOnly();
+        });
+        var rolledBack = procurement.detail(fixture.purchaseId());
+        assertEquals(new BigDecimal("0.00"), rolledBack.purchase().getPaidAmount());
+        assertTrue(rolledBack.payments().isEmpty());
+        procurement.recordPayment(fixture.purchaseId(), payment);
+        assertEquals(1, procurement.detail(fixture.purchaseId()).payments().size());
+        assertEquals(new BigDecimal("10.00"), procurement.detail(fixture.purchaseId()).purchase().getPaidAmount());
+    }
+
+    @Test void procurementLegacyAndZeroCostPurchasesHaveConsistentPaymentStatus() {
+        var fixture = preparePurchase();
+        // 模拟迁移后历史已入库采购单，累计付款使用数据库默认值。
+        jdbc.update("INSERT INTO maintenance_purchase (id,tenant_id,request_id,purchase_no,creator_id,supplier_id,supplier_code,supplier_name,status,total_amount) "
+                + "VALUES (900,3,'legacy-payment-request','PO900',10,?,'LEGACY','历史供应商','RECEIVED',23.50)", fixture.supplierId());
+        var legacy = procurement.detail(900L);
+        assertEquals("UNPAID", legacy.purchase().getPaymentStatus());
+        assertEquals(new BigDecimal("23.50"), legacy.remainingAmount());
+        assertTrue(legacy.payments().isEmpty());
+        procurement.recordPayment(900L, new MaintenanceProcurementService.PaymentInput(
+                "payment-legacy-0001", new BigDecimal("23.50"), "LEGACY-001", null));
+        assertEquals("PAID", procurement.detail(900L).purchase().getPaymentStatus());
+        var free = procurement.create(new MaintenanceProcurementService.PurchaseInput("purchase-zero-cost", fixture.supplierId(),
+                null, List.of(new MaintenanceProcurementService.PurchaseLine(fixture.firstMaterialId(), 1, BigDecimal.ZERO))));
+        procurement.receive(free.getId());
+        assertEquals("PAID", procurement.detail(free.getId()).purchase().getPaymentStatus());
+        assertTrue(procurement.detail(free.getId()).payments().isEmpty());
+    }
+
+    @Test void supplierReconciliationAggregatesReceivedPurchasesAndMultiplePayments() {
+        var fixture = preparePurchase();
+        var empty = procurement.reconciliation(fixture.supplierId(), "ALL", 1);
+        assertEquals(0, empty.summary().getPurchaseCount());
+        assertEquals(0, empty.summary().getTotalAmount().signum());
+        assertEquals(0, empty.summary().getLedgerAmount().signum());
+        assertTrue(empty.purchases().getRecords().isEmpty());
+        procurement.receive(fixture.purchaseId());
+        procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
+                "reconciliation-payment-01", new BigDecimal("10.00"), "BANK-001", null));
+        procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
+                "reconciliation-payment-02", new BigDecimal("3.50"), "BANK-002", null));
+        var second = procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "reconciliation-purchase-02", fixture.supplierId(), null, fixture.input().lines()));
+        procurement.receive(second.getId());
+        procurement.recordPayment(second.getId(), new MaintenanceProcurementService.PaymentInput(
+                "reconciliation-payment-03", new BigDecimal("23.50"), "BANK-003", null));
+        procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "reconciliation-still-open", fixture.supplierId(), null, fixture.input().lines()));
+        var cancelled = procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "reconciliation-cancelled", fixture.supplierId(), null, fixture.input().lines()));
+        procurement.cancel(cancelled.getId(), "取消采购");
+        var otherSupplier = procurement.saveSupplier(null, new MaintenanceProcurementService.SupplierInput(
+                "SUP-OTHER", "另一供应商", "联系人", "13800138000", null, "ACTIVE"));
+        var otherPurchase = procurement.create(new MaintenanceProcurementService.PurchaseInput(
+                "reconciliation-other-supplier", otherSupplier.getId(), null, fixture.input().lines()));
+        procurement.receive(otherPurchase.getId());
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        jdbc.update("UPDATE maintenance_purchase SET payment_due_on=? WHERE id IN (?,?)",
+                today.minusDays(1), fixture.purchaseId(), second.getId());
+        procurement.saveSupplier(fixture.supplierId(), new MaintenanceProcurementService.SupplierInput(
+                "SUP-RENAMED", "停用供应商新名称", "联系人", "13800138000", null, "DISABLED"));
+        var report = procurement.reconciliation(fixture.supplierId(), "ALL", 1);
+        assertEquals(today, report.asOfDate());
+        assertEquals("停用供应商新名称", report.supplier().getName());
+        assertEquals("材料供应商", report.purchases().getRecords().get(0).getSupplierName());
+        var summary = report.summary();
+        assertEquals(2, summary.getPurchaseCount());
+        assertEquals(0, new BigDecimal("47.00").compareTo(summary.getTotalAmount()));
+        assertEquals(0, new BigDecimal("37.00").compareTo(summary.getPaidAmount()));
+        assertEquals(0, new BigDecimal("37.00").compareTo(summary.getLedgerAmount()));
+        assertEquals(0, new BigDecimal("10.00").compareTo(summary.getRemainingAmount()));
+        assertEquals(1, summary.getOverdueCount());
+        assertEquals(0, new BigDecimal("10.00").compareTo(summary.getOverdueAmount()));
+        assertEquals(0, summary.getDifferenceCount());
+        assertEquals(0, summary.getDifferenceAmount().signum());
+        assertEquals(2, report.purchases().getTotal());
+        var first = report.purchases().getRecords().get(1);
+        assertTrue(first.isOverdue());
+        assertEquals(0, new BigDecimal("13.50").compareTo(first.getLedgerAmount()));
+        assertEquals(0, new BigDecimal("10.00").compareTo(first.getRemainingAmount()));
+        assertEquals(0, first.getDifferenceAmount().signum());
+        assertEquals("PARTIAL", first.getPaymentStatus());
+        assertFalse(report.purchases().getRecords().get(0).isOverdue());
+        assertEquals(2, procurement.reconciliation(fixture.supplierId(), "OVERDUE", 1).summary().getPurchaseCount());
+    }
+
+    @Test void supplierReconciliationFiltersDueDatesBalancesAndZeroCostPurchases() {
+        var fixture = preparePurchase();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        seedReconciliationPurchase(800L, fixture.supplierId(), "23.50", "0.00", today.minusDays(1));
+        seedReconciliationPurchase(801L, fixture.supplierId(), "23.50", "0.00", today);
+        seedReconciliationPurchase(802L, fixture.supplierId(), "23.50", "0.00", today.plusDays(1));
+        seedReconciliationPurchase(803L, fixture.supplierId(), "23.50", "0.00", null);
+        seedReconciliationPurchase(804L, fixture.supplierId(), "0.00", "0.00", today.minusDays(1));
+        var all = procurement.reconciliation(fixture.supplierId(), "ALL", 1);
+        assertEquals(5, all.purchases().getTotal());
+        assertEquals(4, procurement.reconciliation(fixture.supplierId(), "UNPAID", 1).purchases().getTotal());
+        var overdue = procurement.reconciliation(fixture.supplierId(), "OVERDUE", 1);
+        assertEquals(1, overdue.purchases().getTotal());
+        assertEquals(800L, overdue.purchases().getRecords().get(0).getId());
+        assertEquals(1, overdue.summary().getOverdueCount());
+        assertEquals(0, new BigDecimal("23.50").compareTo(overdue.summary().getOverdueAmount()));
+        assertEquals(0, procurement.reconciliation(fixture.supplierId(), "DIFFERENCE", 1).purchases().getTotal());
+        assertEquals("PAID", all.purchases().getRecords().get(0).getPaymentStatus());
+        assertFalse(all.purchases().getRecords().get(0).isOverdue());
+    }
+
+    @Test void supplierReconciliationDetectsOppositeDifferencesWithoutOffsettingThem() {
+        var fixture = preparePurchase();
+        seedReconciliationPurchase(800L, fixture.supplierId(), "23.50", "8.00", null);
+        seedReconciliationPurchase(801L, fixture.supplierId(), "23.50", "4.00", null);
+        // 两张单的差额分别为 +2 和 -2，汇总按绝对值展示，保留逐单差额方向。
+        jdbc.update("INSERT INTO maintenance_purchase_payment (id,tenant_id,purchase_id,request_id,amount,payment_reference,recorder_id) "
+                + "VALUES (900,3,800,'difference-payment-01',6.00,'BANK-001',10),(901,3,801,'difference-payment-02',6.00,'BANK-002',10)");
+        var report = procurement.reconciliation(fixture.supplierId(), "DIFFERENCE", 1);
+        assertEquals(2, report.summary().getDifferenceCount());
+        assertEquals(0, new BigDecimal("4.00").compareTo(report.summary().getDifferenceAmount()));
+        assertEquals(2, report.purchases().getTotal());
+        assertEquals(0, new BigDecimal("-2.00").compareTo(report.purchases().getRecords().get(0).getDifferenceAmount()));
+        assertEquals(0, new BigDecimal("2.00").compareTo(report.purchases().getRecords().get(1).getDifferenceAmount()));
+        // 历史采购单累计付款与流水缺失时，也应显示差异。
+        jdbc.update("DELETE FROM maintenance_purchase_payment WHERE id=900");
+        var missing = procurement.reconciliation(fixture.supplierId(), "DIFFERENCE", 1);
+        assertEquals(2, missing.summary().getDifferenceCount());
+        assertEquals(0, new BigDecimal("10.00").compareTo(missing.summary().getDifferenceAmount()));
+        assertEquals(0, missing.purchases().getRecords().get(1).getLedgerAmount().signum());
+    }
+
+    @Test void supplierReconciliationPagesPurchasesButKeepsCompleteSummary() {
+        var fixture = preparePurchase();
+        for (long id = 800; id < 821; id++) {
+            seedReconciliationPurchase(id, fixture.supplierId(), "1.25", "0.00", null);
+        }
+        var first = procurement.reconciliation(fixture.supplierId(), "ALL", 1);
+        var second = procurement.reconciliation(fixture.supplierId(), "ALL", 2);
+        assertEquals(21, first.summary().getPurchaseCount());
+        assertEquals(0, new BigDecimal("26.25").compareTo(second.summary().getTotalAmount()));
+        assertEquals(21, first.purchases().getTotal());
+        assertEquals(21, second.purchases().getTotal());
+        assertEquals(20, first.purchases().getRecords().size());
+        assertEquals(1, second.purchases().getRecords().size());
+        assertEquals(820L, first.purchases().getRecords().get(0).getId());
+        assertEquals(800L, second.purchases().getRecords().get(0).getId());
+        assertTrue(procurement.reconciliation(fixture.supplierId(), "ALL", 3).purchases().getRecords().isEmpty());
+    }
+
+    @Test void supplierReconciliationEnforcesTenantRolesAndLogicalDeletion() {
+        var fixture = preparePurchase();
+        procurement.receive(fixture.purchaseId());
+        var payment = procurement.recordPayment(fixture.purchaseId(), new MaintenanceProcurementService.PaymentInput(
+                "reconciliation-payment-01", BigDecimal.TEN, "BANK-001", null));
+        seedReconciliationPurchase(800L, fixture.supplierId(), "999.00", "0.00", null);
+        seedReconciliationPurchase(801L, fixture.supplierId(), "999.00", "0.00", null);
+        jdbc.update("UPDATE maintenance_purchase SET tenant_id=4 WHERE id=800");
+        jdbc.update("UPDATE maintenance_purchase SET is_deleted=1 WHERE id=801");
+        jdbc.update("INSERT INTO maintenance_purchase_payment (id,tenant_id,purchase_id,request_id,amount,payment_reference,recorder_id) "
+                + "VALUES (900,4,?,'foreign-payment',1000.00,'OTHER-TENANT',10),(901,3,?,'deleted-payment',1000.00,'DELETED',10)",
+                fixture.purchaseId(), fixture.purchaseId());
+        jdbc.update("UPDATE maintenance_purchase_payment SET is_deleted=1 WHERE id=901");
+        var report = procurement.reconciliation(fixture.supplierId(), "ALL", 1);
+        assertEquals(1, report.summary().getPurchaseCount());
+        assertEquals(0, BigDecimal.TEN.compareTo(report.summary().getLedgerAmount()));
+        assertEquals(0, report.summary().getDifferenceCount());
+        assertEquals(1, report.purchases().getTotal());
+        jdbc.update("UPDATE maintenance_purchase_payment SET is_deleted=1 WHERE id=?", payment.getId());
+        assertEquals(1, procurement.reconciliation(fixture.supplierId(), "DIFFERENCE", 1).purchases().getTotal());
+        for (String role : List.of("STUDENT", "WORKER")) {
+            identity(10L, 3L, role);
+            assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), "ALL", 1));
+        }
+        identity(10L, 4L, "ADMIN");
+        assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), "ALL", 1));
+        identity(10L, 3L, "ADMIN");
+        jdbc.update("UPDATE maintenance_supplier SET is_deleted=1 WHERE id=?", fixture.supplierId());
+        assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), "ALL", 1));
+    }
+
+    @Test void supplierReconciliationRejectsInvalidFiltersAndHttpEndpointUsesDefaults() throws Exception {
+        var fixture = preparePurchase();
+        for (String view : Arrays.asList(null, "", "PAID", "all")) {
+            assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), view, 1));
+        }
+        assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), "ALL", 0));
+        assertThrows(BizException.class, () -> procurement.reconciliation(fixture.supplierId(), "ALL", 10001));
+        assertThrows(BizException.class, () -> procurement.reconciliation(null, "ALL", 1));
+        assertThrows(BizException.class, () -> procurement.reconciliation(999999L, "ALL", 1));
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new com.sharecampus.order.controller.MaintenanceProcurementController(procurement))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String path = "/api/v1/order/maintenance/admin/suppliers/" + fixture.supplierId() + "/reconciliation";
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.summary.purchaseCount").value(0))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.purchases.size").value(20));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path).param("view", "INVALID"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        identity(10L, 3L, "STUDENT");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+        identity(10L, 4L, "ADMIN");
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound());
+    }
+
+    private void seedReconciliationPurchase(long id, Long supplierId, String total, String paid, LocalDate dueOn) {
+        jdbc.update("INSERT INTO maintenance_purchase (id,tenant_id,request_id,purchase_no,creator_id,supplier_id,supplier_code,supplier_name,status,total_amount,paid_amount,payment_due_on) "
+                + "VALUES (?,3,?,?,10,?,'SUP-FIXTURE','历史供应商','RECEIVED',?,?,?)",
+                id, "reconciliation-purchase-" + id, "PO" + id, supplierId, new BigDecimal(total), new BigDecimal(paid), dueOn);
     }
 
     @Test void procurementRejectsChangedRetryAndPreservesSupplierSnapshot() {

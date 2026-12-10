@@ -67,11 +67,15 @@ async function restockMaterial(material: any) {
     })
     const quantity = Number(answer.value)
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000) return ElMessage.error('请输入 1 至 10000 的整数')
+    const costAnswer = await ElMessageBox.prompt('输入本次补库的单位成本', '材料成本', {
+      inputValue: Number(material.averageUnitCost || 0).toFixed(4),
+      inputPattern: /^\d{1,6}(\.\d{1,4})?$/, inputErrorMessage: '请输入 0 至 999999.9999 的单位成本',
+    })
     const retryKey = `${material.id}:${quantity}`
     const operationId = pendingStockOperations.get(retryKey) || crypto.randomUUID()
     pendingStockOperations.set(retryKey, operationId)
     await http.put(`/api/v1/order/maintenance/admin/materials/${material.id}/stock`, {
-      operationId, quantity, note: '管理端补库',
+      operationId, quantity, note: '管理端补库', unitCost: costAnswer.value,
     })
     pendingStockOperations.delete(retryKey)
     ElMessage.success('库存已增加'); await load()
@@ -162,6 +166,8 @@ onMounted(load)
         <el-table-column prop="name" label="材料" />
         <el-table-column prop="unit" label="单位" width="90" />
         <el-table-column prop="stockQuantity" label="现有库存" width="120" />
+        <el-table-column label="平均成本" width="120"><template #default="{row}">¥{{ Number(row.averageUnitCost || 0).toFixed(4) }}</template></el-table-column>
+        <el-table-column label="库存金额" width="120"><template #default="{row}">¥{{ (Number(row.averageUnitCost || 0) * Number(row.stockQuantity || 0)).toFixed(2) }}</template></el-table-column>
         <el-table-column label="操作" width="180"><template #default="{row}"><el-button link type="primary" @click="restockMaterial(row)">补库</el-button><el-button link type="primary" @click="loadMaterialHistory(row.id)">材料流水</el-button></template></el-table-column>
       </el-table>
     </el-card>

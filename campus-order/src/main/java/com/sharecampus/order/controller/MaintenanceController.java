@@ -22,7 +22,7 @@ public class MaintenanceController {
     record CompleteRequest(String result, String beforePhotos, String afterPhotos, Integer laborMinutes) {}
     record ConfirmRequest(boolean accepted, String remark) {}
     record MaterialRequest(String materialCode, String name, String unit) {}
-    record StockRequest(String operationId, Integer quantity, String note) {}
+    record StockRequest(String operationId, Integer quantity, String note, BigDecimal unitCost) {}
     record ConsumeMaterialRequest(String operationId, Long materialId, Integer quantity, String note) {}
 
     @GetMapping("/materials")
@@ -41,9 +41,14 @@ public class MaintenanceController {
         return Result.success(service.materialHistory(id, page));
     }
 
+    @GetMapping("/admin/materials/{id}/cost")
+    public Result<MaintenanceService.MaterialCost> materialCost(@PathVariable Long id) {
+        return Result.success(service.materialCost(id));
+    }
+
     @PutMapping("/admin/materials/{id}/stock")
     public Result<MaintenanceMaterial> restockMaterial(@PathVariable Long id, @RequestBody StockRequest request) {
-        return Result.success(service.restockMaterial(id, request.operationId(), request.quantity(), request.note()));
+        return Result.success(service.restockMaterial(id, request.operationId(), request.quantity(), request.note(), request.unitCost()));
     }
 
     @PostMapping("/worker/{id}/materials")

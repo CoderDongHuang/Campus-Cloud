@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS maintenance_log (
 CREATE TABLE IF NOT EXISTS maintenance_material (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, material_code VARCHAR(64) NOT NULL,
  name VARCHAR(120) NOT NULL, unit VARCHAR(20) NOT NULL, stock_quantity INT NOT NULL DEFAULT 0,
+ average_unit_cost DECIMAL(14,4) NOT NULL DEFAULT 0.0000,
  status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
  update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, is_deleted TINYINT DEFAULT 0,
  UNIQUE KEY uk_material_code(tenant_id,material_code), KEY idx_material_status(tenant_id,status)
@@ -118,17 +119,37 @@ CREATE TABLE IF NOT EXISTS maintenance_supplier (
 CREATE TABLE IF NOT EXISTS maintenance_purchase (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, request_id VARCHAR(64) NOT NULL,
  purchase_no VARCHAR(32) NOT NULL, creator_id BIGINT NOT NULL, supplier_id BIGINT NOT NULL,
- supplier_code VARCHAR(64) NOT NULL, supplier_name VARCHAR(120) NOT NULL, note VARCHAR(500),
+ supplier_code VARCHAR(64) NOT NULL, supplier_name VARCHAR(120) NOT NULL, contract_id BIGINT,
+ contract_no VARCHAR(64), contract_title VARCHAR(120), contract_terms VARCHAR(2000), payment_days INT, payment_due_on DATE, note VARCHAR(500),
+ expected_delivery_on DATE, requested_delivery_on DATE,
  status VARCHAR(20) NOT NULL DEFAULT 'OPEN', total_amount DECIMAL(18,2) NOT NULL,
+ paid_amount DECIMAL(18,2) NOT NULL DEFAULT 0.00,
  receiver_id BIGINT, received_at DATETIME, cancelled_by BIGINT, cancelled_at DATETIME, cancel_reason VARCHAR(500),
  create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
  is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_purchase_request(tenant_id,request_id),
  UNIQUE KEY uk_purchase_no(tenant_id,purchase_no), KEY idx_purchase_status(tenant_id,status,id)
 );
+CREATE TABLE IF NOT EXISTS maintenance_contract (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, supplier_id BIGINT NOT NULL,
+ contract_no VARCHAR(64) NOT NULL, title VARCHAR(120) NOT NULL, starts_on DATE NOT NULL, ends_on DATE NOT NULL,
+ payment_days INT NOT NULL DEFAULT 0, terms VARCHAR(2000) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_contract_no(tenant_id,contract_no), KEY idx_contract_supplier(tenant_id,supplier_id,status)
+);
+CREATE TABLE IF NOT EXISTS maintenance_purchase_payment (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, purchase_id BIGINT NOT NULL,
+ request_id VARCHAR(64) NOT NULL, amount DECIMAL(18,2) NOT NULL, payment_reference VARCHAR(100) NOT NULL,
+ note VARCHAR(500), recorder_id BIGINT NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_purchase_payment_request(tenant_id,purchase_id,request_id),
+ UNIQUE KEY uk_purchase_payment_reference(tenant_id,purchase_id,payment_reference)
+);
 CREATE TABLE IF NOT EXISTS maintenance_purchase_item (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, purchase_id BIGINT NOT NULL,
  material_id BIGINT NOT NULL, material_code VARCHAR(64) NOT NULL, material_name VARCHAR(120) NOT NULL,
  unit VARCHAR(20) NOT NULL, quantity INT NOT NULL, unit_price DECIMAL(10,2) NOT NULL,
+ received_quantity INT NOT NULL DEFAULT 0, rejected_quantity INT NOT NULL DEFAULT 0,
+ quote_id BIGINT, quote_no VARCHAR(64), quote_lead_days INT,
  line_amount DECIMAL(14,2) NOT NULL, stock_operation_id VARCHAR(64) NOT NULL,
  create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
  is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_purchase_material(tenant_id,purchase_id,material_id),
@@ -137,8 +158,28 @@ CREATE TABLE IF NOT EXISTS maintenance_purchase_item (
 CREATE TABLE IF NOT EXISTS maintenance_material_log (
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, operation_id VARCHAR(64) NOT NULL,
  material_id BIGINT NOT NULL, request_id BIGINT, actor_id BIGINT NOT NULL, action VARCHAR(20) NOT NULL,
- quantity INT NOT NULL, note VARCHAR(500), create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+ quantity INT NOT NULL, unit_cost DECIMAL(14,4) NOT NULL DEFAULT 0.0000,
+ total_cost DECIMAL(18,2) NOT NULL DEFAULT 0.00, note VARCHAR(500), create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
  update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, is_deleted TINYINT DEFAULT 0,
  UNIQUE KEY uk_material_operation(tenant_id,operation_id), KEY idx_material_history(tenant_id,material_id,id),
  KEY idx_material_request(tenant_id,request_id,id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_quote (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, supplier_id BIGINT NOT NULL, material_id BIGINT NOT NULL,
+ quote_no VARCHAR(64) NOT NULL, unit_price DECIMAL(10,2) NOT NULL, min_quantity INT NOT NULL, lead_days INT NOT NULL,
+ valid_from DATE NOT NULL, valid_until DATE NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', note VARCHAR(500),
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_quote_no(tenant_id,quote_no), KEY idx_quote_compare(tenant_id,material_id,status)
+);
+CREATE TABLE IF NOT EXISTS maintenance_purchase_receipt (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, purchase_id BIGINT NOT NULL, request_id VARCHAR(64) NOT NULL,
+ receiver_id BIGINT NOT NULL, note VARCHAR(500), create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+ update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, is_deleted TINYINT DEFAULT 0,
+ UNIQUE KEY uk_receipt_request(tenant_id,purchase_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS maintenance_purchase_receipt_line (
+ id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, purchase_id BIGINT NOT NULL, receipt_id BIGINT NOT NULL,
+ item_id BIGINT NOT NULL, material_id BIGINT NOT NULL, accepted_quantity INT NOT NULL, rejected_quantity INT NOT NULL,
+ create_time DATETIME DEFAULT CURRENT_TIMESTAMP, update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_receipt_item(tenant_id,receipt_id,item_id), KEY idx_receipt_purchase(tenant_id,purchase_id)
 );

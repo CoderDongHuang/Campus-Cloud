@@ -243,6 +243,18 @@ public class MaintenanceService {
                 .orderByDesc(MaintenanceMaterialLog::getId)).getRecords();
     }
 
+    public record MaterialCost(Long materialId, Integer stockQuantity,
+                               BigDecimal averageUnitCost, BigDecimal stockValue) {}
+
+    public MaterialCost materialCost(Long materialId) {
+        AccessGuard.requireRole("ADMIN");
+        MaintenanceMaterial material = materials.selectById(materialId);
+        if (material == null) throw new BizException(ErrorCode.NOT_FOUND);
+        BigDecimal unitCost = normalizedCost(material.getAverageUnitCost());
+        BigDecimal stockValue = unitCost.multiply(BigDecimal.valueOf(material.getStockQuantity())).setScale(2);
+        return new MaterialCost(material.getId(), material.getStockQuantity(), unitCost, stockValue);
+    }
+
     @Transactional
     public MaintenanceMaterial createMaterial(String materialCode, String name, String unit) {
         AccessGuard.requireRole("ADMIN");
@@ -255,6 +267,7 @@ public class MaintenanceService {
         material.setName(name.trim());
         material.setUnit(unit.trim());
         material.setStockQuantity(0);
+        material.setAverageUnitCost(BigDecimal.ZERO.setScale(4));
         material.setStatus("ACTIVE");
         try {
             materials.insert(material);
@@ -266,18 +279,37 @@ public class MaintenanceService {
 
     @Transactional
     public MaintenanceMaterial restockMaterial(Long materialId, String operationId, Integer quantity, String note) {
+        return restockMaterial(materialId, operationId, quantity, note, null);
+    }
+
+    @Transactional
+    public MaintenanceMaterial restockMaterial(Long materialId, String operationId, Integer quantity, String note,
+                                               BigDecimal incomingUnitCost) {
         AccessGuard.requireRole("ADMIN");
         validateMaterialOperation(operationId, quantity, note);
+        validateUnitCost(incomingUnitCost);
         MaintenanceMaterial material = lockMaterial(materialId);
         MaintenanceMaterialLog existing = findMaterialOperation(operationId);
         if (existing != null) {
             requireSameOperation(existing, materialId, null, "STOCK_IN", quantity, note);
+            if (incomingUnitCost != null && normalizedCost(existing.getUnitCost()).compareTo(incomingUnitCost.setScale(4)) != 0)
+                throw new BizException(ErrorCode.PARAM_ERROR);
             return material;
         }
 
-        saveMaterialLog(operationId, materialId, null, "STOCK_IN", quantity, note);
+        BigDecimal unitCost = incomingUnitCost == null
+                ? normalizedCost(material.getAverageUnitCost()) : incomingUnitCost.setScale(4);
         if (material.getStockQuantity() > Integer.MAX_VALUE - quantity) throw new BizException(ErrorCode.PARAM_ERROR);
-        material.setStockQuantity(material.getStockQuantity() + quantity);
+        int oldQuantity = material.getStockQuantity();
+        int newQuantity = oldQuantity + quantity;
+        BigDecimal weightedCost = oldQuantity == 0
+                ? unitCost
+                : normalizedCost(material.getAverageUnitCost()).multiply(BigDecimal.valueOf(oldQuantity))
+                    .add(unitCost.multiply(BigDecimal.valueOf(quantity)))
+                    .divide(BigDecimal.valueOf(newQuantity), 4, java.math.RoundingMode.HALF_UP);
+        saveMaterialLog(operationId, materialId, null, "STOCK_IN", quantity, note, unitCost);
+        material.setStockQuantity(newQuantity);
+        material.setAverageUnitCost(weightedCost);
         materials.updateById(material);
         return material;
     }
@@ -299,7 +331,8 @@ public class MaintenanceService {
         if (!"ACTIVE".equals(material.getStatus()) || material.getStockQuantity() < quantity)
             throw new BizException(ErrorCode.MATERIAL_STOCK_NOT_ENOUGH);
 
-        saveMaterialLog(operationId, materialId, requestId, "CONSUME", quantity, note);
+        BigDecimal unitCost = normalizedCost(material.getAverageUnitCost());
+        saveMaterialLog(operationId, materialId, requestId, "CONSUME", quantity, note, unitCost);
         material.setStockQuantity(material.getStockQuantity() - quantity);
         materials.updateById(material);
         log(request, "MATERIAL_CONSUME", request.getStatus(), request.getStatus(),
@@ -335,8 +368,23 @@ public class MaintenanceService {
         if (material.getStockQuantity() > Integer.MAX_VALUE - quantity)
             throw new BizException(ErrorCode.PARAM_ERROR, "退回后材料库存超出上限");
 
-        saveMaterialLog(operationId, materialId, requestId, "RETURN", quantity, note);
-        material.setStockQuantity(material.getStockQuantity() + quantity);
+        BigDecimal remainingCost = history.stream().map(entry -> {
+            BigDecimal loggedUnitCost = normalizedCost(entry.getUnitCost());
+            BigDecimal loggedValue = loggedUnitCost.multiply(BigDecimal.valueOf(entry.getQuantity()));
+            return "RETURN".equals(entry.getAction()) ? loggedValue.negate() :
+                    "CONSUME".equals(entry.getAction()) ? loggedValue : BigDecimal.ZERO;
+        }).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal unitCost = remainingCost.divide(BigDecimal.valueOf(remaining), 4, java.math.RoundingMode.HALF_UP);
+        saveMaterialLog(operationId, materialId, requestId, "RETURN", quantity, note, unitCost);
+        int oldQuantity = material.getStockQuantity();
+        int newQuantity = oldQuantity + quantity;
+        BigDecimal weightedCost = oldQuantity == 0
+                ? unitCost
+                : normalizedCost(material.getAverageUnitCost()).multiply(BigDecimal.valueOf(oldQuantity))
+                    .add(unitCost.multiply(BigDecimal.valueOf(quantity)))
+                    .divide(BigDecimal.valueOf(newQuantity), 4, java.math.RoundingMode.HALF_UP);
+        material.setStockQuantity(newQuantity);
+        material.setAverageUnitCost(weightedCost);
         materials.updateById(material);
         log(request, "MATERIAL_RETURN", request.getStatus(), request.getStatus(),
                 "退回材料 " + material.getMaterialCode() + "，数量=" + quantity + " " + material.getUnit());
@@ -543,7 +591,7 @@ public class MaintenanceService {
     }
 
     private void saveMaterialLog(String operationId, Long materialId, Long requestId, String action,
-                                 Integer quantity, String note) {
+                                 Integer quantity, String note, BigDecimal unitCost) {
         MaintenanceMaterialLog entry = new MaintenanceMaterialLog();
         entry.setId(ids.nextId());
         entry.setOperationId(operationId);
@@ -552,8 +600,19 @@ public class MaintenanceService {
         entry.setActorId(AccessGuard.userId());
         entry.setAction(action);
         entry.setQuantity(quantity);
+        entry.setUnitCost(unitCost);
+        entry.setTotalCost(unitCost.multiply(BigDecimal.valueOf(quantity)).setScale(2));
         entry.setNote(note);
         materialLogs.insert(entry);
+    }
+
+    private void validateUnitCost(BigDecimal unitCost) {
+        if (unitCost != null && (unitCost.signum() < 0 || unitCost.compareTo(new BigDecimal("999999.9999")) > 0
+                || unitCost.stripTrailingZeros().scale() > 4)) throw new BizException(ErrorCode.PARAM_ERROR);
+    }
+
+    private BigDecimal normalizedCost(BigDecimal unitCost) {
+        return unitCost == null ? BigDecimal.ZERO.setScale(4) : unitCost.setScale(4, java.math.RoundingMode.HALF_UP);
     }
 
     private MaintenanceRequest requireRequest(Long id) {

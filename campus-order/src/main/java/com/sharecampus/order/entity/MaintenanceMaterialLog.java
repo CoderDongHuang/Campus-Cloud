@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import com.sharecampus.common.mybatis.BaseEntity;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import java.math.BigDecimal;
 
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -15,5 +16,7 @@ public class MaintenanceMaterialLog extends BaseEntity {
     private Long actorId;
     private String action;
     private Integer quantity;
+    private BigDecimal unitCost;
+    private BigDecimal totalCost;
     private String note;
 }
