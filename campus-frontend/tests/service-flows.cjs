@@ -328,6 +328,7 @@ async function context(browser, role = 'STUDENT') {
       return respond(maintenanceRequest)
     }
     if (path === '/order/maintenance' && method === 'GET') return respond(maintenanceRequest ? [maintenanceRequest] : [])
+    if (path === '/order/maintenance/501' && method === 'GET') return respond({request:maintenanceRequest,logs:[],materials:[]})
     if (path === '/order/maintenance/admin/501/quote' && method === 'PUT') { maintenanceRequest.feeAmount = body.amount; maintenanceRequest.status = Number(body.amount) ? 'PENDING_PAYMENT' : 'OPEN'; maintenanceRequest.paymentStatus = Number(body.amount) ? 'SIMULATED_PENDING' : 'NOT_REQUIRED'; return respond(null) }
     if (path === '/order/maintenance/501/simulate-payment' && method === 'PUT') { maintenanceRequest.status = 'OPEN'; maintenanceRequest.paymentStatus = 'SIMULATED_PAID'; return respond(null) }
     if (path === '/order/maintenance/admin/501/assign' && method === 'PUT') { assert.equal(body.durationMinutes, 60); assert.ok(body.scheduledStartAt); maintenanceRequest.status = 'ASSIGNED'; maintenanceRequest.workerId = body.workerId; maintenanceRequest.scheduledStartAt = body.scheduledStartAt; return respond(null) }
@@ -479,7 +480,7 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       const appointment = new Date(Date.now()+2*86400000)
       await page.getByLabel('预约时间', {exact:true}).fill(new Date(appointment.getTime()-appointment.getTimezoneOffset()*60000).toISOString().slice(0,16))
       await page.getByRole('button', { name: '提交订单并去支付' }).click()
-      await page.waitForURL('**/student/orders/ORD-UI')
+      await page.waitForURL('**/student/orders/ORD-UI?created=1')
       await page.getByRole('button', { name: '支付', exact: true }).click()
       await clickConfirm(page)
       await page.getByRole('button', { name: '申请退款', exact: true }).waitFor()
@@ -577,7 +578,8 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.getByLabel('故障标题').fill('公共热水器故障')
       await page.getByLabel('问题描述').fill('公共热水器不能加热')
       await page.getByRole('button', { name: '提交报修' }).click()
-      await page.getByText('MNT-UI', { exact: false }).waitFor()
+      await page.getByText('MNT-UI', { exact: false }).first().waitFor()
+      await page.locator('.van-popup:visible').getByText('查看报修记录', {exact:true}).click()
       assert.equal(maintenanceRequest.payer, 'SCHOOL')
 
       const adminContext = await context(browser, 'ADMIN')

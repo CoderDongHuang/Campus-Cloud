@@ -28,13 +28,13 @@ async function refresh(scroll = false) {
   try {
     const response = await http.get('/im/messages/' + encodeURIComponent(id), {params:{size:50}})
     if (current !== generation) return
+    await http.put('/im/messages/' + encodeURIComponent(id) + '/read')
+    if (current !== generation) return
     const rows = response.data.data || []
     const merged = new Map(messages.value.map(item => [item.id,item]))
     for (const item of rows) merged.set(item.id,item)
     messages.value = [...merged.values()].sort((a,b) => new Date(a.createdAt).getTime()-new Date(b.createdAt).getTime() || a.id.localeCompare(b.id))
     if (page === 1) hasOlder.value = rows.length === 50
-    await http.put('/im/messages/' + encodeURIComponent(id) + '/read')
-    if (current !== generation) return
     error.value = ''
     await nextTick()
     if ((scroll || nearBottom) && list.value) list.value.scrollTop = list.value.scrollHeight

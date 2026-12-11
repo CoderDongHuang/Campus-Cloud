@@ -21,6 +21,9 @@ const couponId = ref(draft.couponId || '')
 const submitting = ref(false)
 const loading = ref(true)
 const loadError = ref('')
+const submitError = ref('')
+const createdOrderNo = ref('')
+const appointmentInput = ref<HTMLInputElement>()
 const selectedSku = computed(() => skus.value.find(sku => String(sku.id) === selectedSkuId.value))
 const selectedAddress = computed(() => addresses.value.find(address => String(address.id) === addressId.value))
 const eligibleCoupons = computed(() => coupons.value.filter(coupon => Number(coupon.useThreshold || 0) <= Number(selectedSku.value?.price || 0) && new Date(coupon.expireTime) > new Date()))
@@ -46,10 +49,17 @@ async function load() {
 }
 async function submit() {
   if (submitting.value) return
-  if (!selectedSku.value || !selectedAddress.value) return showFailToast('请选择服务规格和服务地址')
+  submitError.value = ''
+  if (!selectedSku.value || !selectedAddress.value) {
+    submitError.value = '请选择服务规格和服务地址'
+    return
+  }
   const appointment = new Date(appointmentTime.value)
-  if (!appointmentTime.value || !Number.isFinite(appointment.getTime()) || appointment <= new Date() || appointment.getTime() > Date.now()+30*86400000)
-    return showFailToast('请选择未来 30 天内的预约时间')
+  if (!appointmentTime.value || !Number.isFinite(appointment.getTime()) || appointment <= new Date() || appointment.getTime() > Date.now()+30*86400000) {
+    submitError.value = '请选择未来 30 天内的预约时间'
+    appointmentInput.value?.focus()
+    return
+  }
   submitting.value = true
   try {
     const response = await http.post('/order/orders', {
@@ -57,10 +67,13 @@ async function submit() {
       appointmentTime:appointmentTime.value.length === 16 ? appointmentTime.value + ':00' : appointmentTime.value,
       couponId:couponId.value || undefined,
     })
+    const orderNo = response.data.data?.orderNo
+    if (!orderNo) throw new Error('订单提交结果异常，请到我的订单核查后再操作')
+    createdOrderNo.value = orderNo
     sessionStorage.removeItem(draftKey)
     showSuccessToast('订单已创建，请完成支付')
-    await router.replace('/student/orders/' + response.data.data.orderNo)
-  } catch (error:any) { showFailToast(error.message || '下单失败，请重试') }
+    await router.replace('/student/orders/' + orderNo + '?created=1')
+  } catch (error:any) { submitError.value = error.message || '下单失败，请重试' }
   finally { submitting.value = false }
 }
 onMounted(load)
@@ -70,6 +83,11 @@ onMounted(load)
     <van-nav-bar title="确认订单" left-arrow @click-left="router.back()" />
     <van-loading v-if="loading" class="loading" />
     <van-empty v-else-if="loadError" :description="loadError"><van-button @click="load">重新加载</van-button></van-empty>
+    <section v-else-if="createdOrderNo" class="created-result" role="status">
+      <h2>订单已创建</h2><p>请继续支付完成预约</p><p v-if="submitError" class="submit-error" role="alert">{{ submitError }}</p>
+      <van-button block type="primary" @click="router.replace('/student/orders/' + createdOrderNo)">前往订单支付</van-button>
+      <van-button block @click="router.replace('/student/orders')">查看我的订单</van-button>
+    </section>
     <template v-else>
       <van-cell-group inset :title="serviceName">
         <van-radio-group v-model="selectedSkuId">
@@ -83,12 +101,13 @@ onMounted(load)
         <van-field label="服务地址"><template #input><select v-model="addressId" aria-label="服务地址"><option value="" disabled>请选择服务地址</option><option v-for="address in addresses" :key="address.id" :value="String(address.id)">{{ [address.campusName,address.buildingName,address.roomNumber].join(' ') }}</option></select></template></van-field>
         <van-cell v-if="selectedAddress" title="学生联系人" :value="selectedAddress.contactName + ' ' + selectedAddress.contactPhone" />
         <van-cell :title="addresses.length ? '新增或修改地址' : '请先添加服务地址'" is-link @click="router.push('/student/addresses')" />
-        <van-field label="预约时间"><template #input><input v-model="appointmentTime" type="datetime-local" aria-label="预约时间" :min="minTime" :max="maxTime" /></template></van-field>
+        <van-field label="预约时间" required><template #input><input ref="appointmentInput" v-model="appointmentTime" type="datetime-local" aria-label="预约时间" :aria-invalid="!!submitError && !appointmentTime" :min="minTime" :max="maxTime" /></template></van-field>
         <van-cell title="预约说明" label="可预约未来 30 天。支付后等待师傅接单，接单后可在订单详情查看联系方式并自主发起聊天。" />
         <van-field label="优惠券"><template #input><select v-model="couponId" aria-label="优惠券"><option value="">不使用优惠券</option><option v-for="coupon in eligibleCoupons" :key="coupon.id" :value="String(coupon.id)">优惠值 {{ coupon.discountValue }} · 满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
       </van-cell-group>
       <div class="price-row"><span>服务原价</span><b>¥{{ Number(selectedSku?.price || 0).toFixed(2) }}</b></div>
       <p v-if="couponId" class="hint">优惠和应付金额以创建后的订单为准。</p>
+      <p v-if="submitError" class="submit-error" role="alert">{{ submitError }}</p>
       <div class="submit"><van-button round block type="primary" :disabled="!selectedSku || !selectedAddress" :loading="submitting" @click="submit">提交订单并去支付</van-button></div>
     </template>
   </div>
@@ -97,4 +116,6 @@ onMounted(load)
 .page { padding-bottom:24px; max-width:760px; margin:auto; }
 .price-row { display:flex; justify-content:space-between; padding:24px 18px; font-size:17px; } .price-row b { color:#117e78; font-size:24px; }
 .submit { padding:0 16px; } input { width:100%; min-width:0; border:0; background:none; color:inherit; } .hint { font-size:12px; padding:0 18px; color:#74838b; } .loading { padding:40px; text-align:center; }
+.submit-error { margin:0 16px 16px; padding:12px; border-radius:8px; color:#ad382b; background:#fff0ec; line-height:1.6; }
+.created-result { padding:32px 18px; display:grid; gap:20px; text-align:center; }
 </style>

@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { appUrl } from '@shared/utils/navigation'
+import AvatarCropper from '@/components/AvatarCropper.vue'
 const profile = ref<any>({})
 const school = ref<any>(null)
 const avatar = ref('')
@@ -25,6 +26,8 @@ const uploadBusy = ref(false)
 const avatarInput = ref<HTMLInputElement>()
 const coverInput = ref<HTMLInputElement>()
 const urls = new Set<string>()
+const cropFile = ref<File>()
+const cropError = ref('')
 async function image(url:string) {
   if (!url) return ''
   if (/^https?:\/\//.test(url)) return url
@@ -56,6 +59,17 @@ async function upload(kind:'avatar'|'cover',event:Event) {
   if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10*1024*1024) {
     input.value = ''; return showFailToast('请选择不超过 10MB 的 PNG、JPEG 或 WebP 图片')
   }
+  input.value = ''
+  if (kind === 'avatar') {
+    cropError.value = ''
+    cropFile.value = file
+    return
+  }
+  await saveImage(kind, file)
+}
+async function saveImage(kind:'avatar'|'cover',file:File) {
+  if (uploadBusy.value) return
+  cropError.value = ''
   uploadBusy.value = true
   try {
     const bitmap = await createImageBitmap(file)
@@ -70,9 +84,14 @@ async function upload(kind:'avatar'|'cover',event:Event) {
     if (previous) { URL.revokeObjectURL(previous); urls.delete(previous) }
     if (kind === 'avatar') avatar.value = preview
     else cover.value = preview
+    if (kind === 'avatar') cropFile.value = undefined
     showSuccessToast(kind === 'avatar' ? '头像已保存' : '封面已保存')
-  } catch (failure:any) { showFailToast(failure.message || '图片上传失败') }
-  finally { uploadBusy.value = false; input.value = '' }
+  } catch (failure:any) {
+    const message = failure.message || '图片上传失败'
+    if (kind === 'avatar') cropError.value = message
+    else showFailToast(message)
+  }
+  finally { uploadBusy.value = false }
 }
 async function saveNickname() {
   if (!nickname.value.trim()) return showFailToast('请填写昵称')
@@ -110,6 +129,7 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
 </script>
 <template>
   <div class="profile-page">
+    <AvatarCropper v-if="cropFile" :file="cropFile" :saving="uploadBusy" :error="cropError" @cancel="cropFile=undefined" @confirm="saveImage('avatar',$event)" />
     <section class="cover" :style="cover ? {backgroundImage:'url(' + cover + ')'} : {}">
       <div class="cover-shade"></div><header><h1>我的</h1><button :disabled="uploadBusy" @click="coverInput?.click()"><van-icon name="photograph" /> 更换封面</button></header>
       <div class="identity"><button class="avatar" aria-label="更换头像" :disabled="uploadBusy" @click="avatarInput?.click()"><img v-if="avatar" :src="avatar" alt="我的头像" /><van-icon v-else name="user-o" size="35" /><span><van-icon name="photograph" size="12" /></span></button><div><h2>{{ profile.nickname || '校园用户' }}</h2><p>{{ profile.phone }}</p></div></div>

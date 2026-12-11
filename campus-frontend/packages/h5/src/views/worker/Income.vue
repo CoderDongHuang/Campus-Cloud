@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
+import { formatDateTime } from '@shared/utils/date'
 import { showSuccessToast, showFailToast } from 'vant'
 const wallet = ref<any>({})
 const incomeList = ref<any[]>([])
@@ -27,7 +28,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '收入�
       <van-field v-model="amount" type="number" label="提现金额" placeholder="最多两位小数" /><van-button round block type="primary" :loading="busy" style="margin-top:12px" @click="withdraw">申请提现</van-button>
     </div>
     <van-cell-group inset title="提现记录"><van-cell v-for="item in withdrawals" :key="item.id" :title="item.withdrawNo" :value="item.status" :label="`模拟渠道 · ¥${item.amount}`" /></van-cell-group>
-    <van-cell-group inset title="收入明细"><van-cell v-for="item in incomeList" :key="item.id" :title="item.orderNo" :value="'¥'+item.workerAmount" :label="item.createTime"/></van-cell-group>
+    <van-cell-group inset title="收入明细"><van-cell v-for="item in incomeList" :key="item.id" :title="item.orderNo" :value="'¥'+item.workerAmount" :label="formatDateTime(item.createTime)"/></van-cell-group>
   </div>
 </template>
 <style scoped>.page{padding-bottom:50px}.wallet-card{margin:16px;padding:24px;background:linear-gradient(135deg,#2E7D32,#43A047);border-radius:16px;color:#fff}.w-label{font-size:13px;opacity:0.8}.w-amount{font-size:36px;font-weight:700;margin:4px 0}.w-row{display:flex;gap:24px;font-size:12px;opacity:0.7}</style>

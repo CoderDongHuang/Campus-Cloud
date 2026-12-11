@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import AftercarePanel from '@shared/components/AftercarePanel.vue'
+import { formatDateTime } from '@shared/utils/date'
 const route = useRoute()
 const router = useRouter()
 const order = ref<any>({})
@@ -22,6 +23,14 @@ const rating = ref(5)
 const content = ref('')
 const busy = ref(false)
 const declineReason = ref('')
+const actionError = ref('')
+const confirmations: Record<string, { title:string; message:string; confirmButtonText:string }> = {
+  pay: {title:'支付订单',message:'确认继续支付订单？支付结果将在本页更新。',confirmButtonText:'确认'},
+  cancel: {title:'取消订单',message:'取消后本次预约将关闭，确认取消订单？',confirmButtonText:'确认'},
+  refund: {title:'申请退款',message:'确认对这笔订单发起退款申请？处理进度可在订单中查看。',confirmButtonText:'确认'},
+  confirm: {title:'确认验收',message:'请确认服务已经完成，再提交验收。',confirmButtonText:'确认'},
+  complete: {title:'提交完工',message:'确认已完成服务并通知学生验收？',confirmButtonText:'确认'},
+}
 async function decline() {
   if (!declineReason.value.trim()) { showFailToast('请填写退回原因'); return }
   try { await http.put(`/order/worker/orders/${order.value.orderNo}/decline`, { reason: declineReason.value }); await load(); showSuccessToast('已退回工单池'); router.push('/worker/orders') }
@@ -44,8 +53,9 @@ async function load() {
 async function action(name: string) {
   if (busy.value) return
   busy.value = true
+  actionError.value = ''
   try {
-    await showConfirmDialog({ title: '确认操作', message: name === 'pay' ? '确认继续支付订单？' : '确认执行此操作？' })
+    await showConfirmDialog({ ...confirmations[name], cancelButtonText:'取消', teleport:'body', closeOnClickOverlay:false })
     if (name === 'pay') {
       const response = await http.post('/payment/pay', { orderId: order.value.orderId, orderNo: order.value.orderNo, amount: order.value.actualAmount })
       if (response.data.data.channel === 'campus' && response.data.data.status === 'PAYING') {
@@ -68,7 +78,11 @@ async function action(name: string) {
       showSuccessToast('操作成功')
     }
     await load()
-  } catch (error: any) { if (error?.message) showFailToast(error.message) }
+  } catch (error: any) {
+    if (error === 'cancel' || error === 'close') return
+    actionError.value = error?.message || '操作失败，请重试'
+    showFailToast(actionError.value)
+  }
   finally { busy.value = false }
 }
 async function submitReview() {
@@ -91,10 +105,11 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
 <template>
   <div class="page">
     <van-nav-bar title="订单详情" left-arrow @click-left="router.back()" @click-right="load" right-text="刷新" />
+    <div v-if="!worker && order.status === 'PENDING_PAY'" class="payment-next" role="status"><strong>{{ route.query.created ? '订单已创建，下一步请支付' : '订单待支付' }}</strong><p>请在创建后 15 分钟内完成支付。</p></div>
     <van-cell-group inset>
       <van-cell title="订单号" :value="order.orderNo" /><van-cell title="状态" :value="statusMap[order.status] || order.status" />
       <van-cell title="原价" :value="`¥${order.originalAmount ?? 0}`" /><van-cell title="优惠" :value="`¥${order.discountAmount ?? 0}`" />
-      <van-cell title="实付金额" :value="`¥${order.actualAmount ?? 0}`" /><van-cell title="预约时间" :value="order.appointmentTime" />
+      <van-cell title="实付金额" :value="`¥${order.actualAmount ?? 0}`" /><van-cell title="预约时间" :value="formatDateTime(order.appointmentTime)" />
     </van-cell-group>
     <van-cell-group inset title="服务与联系人">
       <van-cell title="服务" :value="snapshot.service?.name" :label="snapshot.sku?.name" />
@@ -104,6 +119,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <van-cell title="服务师傅" :value="order.workerId ? workerContact.nickname || '师傅信息同步中' : '支付后等待接单或派单'" />
       <van-cell v-if="workerContact.phone" title="师傅电话"><template #value><a :href="'tel:' + workerContact.phone">{{ workerContact.phone }}</a></template></van-cell>
     </van-cell-group>
+    <p v-if="actionError" class="action-error" role="alert">{{ actionError }}</p>
     <div class="actions">
       <van-button v-if="!worker && order.status === 'PENDING_PAY'" type="primary" :loading="busy" @click="action('pay')">支付</van-button>
       <van-button v-if="!worker && order.status === 'PENDING_PAY'" :disabled="busy" @click="action('cancel')">取消订单</van-button>
@@ -117,8 +133,8 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <template v-if="!review"><van-field label="评分"><template #input><van-rate v-model="rating" /></template></van-field><van-field v-model="content" label="评价" type="textarea" maxlength="500" /><van-button block :loading="busy" @click="submitReview">提交评价</van-button></template>
       <template v-else><van-cell :title="`评分 ${review.rating}`" :label="review.content" :value="review.status === 'APPROVED' ? '已发布' : '待审核'" /><van-field v-if="review.status === 'PENDING'" label="评价图片"><template #input><input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="upload" /></template></van-field></template>
     </van-cell-group>
-    <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="item.createTime" /></van-cell-group>
+    <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="formatDateTime(item.createTime)" /></van-cell-group>
     <AftercarePanel v-if="order.status === 'COMPLETED'" :order-no="order.orderNo" :completed="true" />
   </div>
 </template>
-<style scoped>.page { padding-bottom: 40px; }.actions { display:flex; flex-wrap:wrap; gap:8px; padding:16px; }</style>
+<style scoped>.page { padding-bottom: 40px; }.actions { display:flex; flex-wrap:wrap; gap:8px; padding:16px; }.payment-next{margin:16px;padding:18px;background:#e4f2ed;color:#215d50;border-radius:12px}.payment-next p{margin-top:8px;font-size:13px}.action-error{margin:16px;color:#ad382b}</style>
