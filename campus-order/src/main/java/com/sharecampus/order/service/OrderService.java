@@ -594,7 +594,7 @@ public class OrderService {
                 .ge(Order::getCreateTime, java.time.LocalDate.now()));
         java.time.LocalDate today = java.time.LocalDate.now();
         BigDecimal gmv = orderMapper.todayGmv(today.atStartOfDay(), today.plusDays(1).atStartOfDay());
-        return Map.of("todayOrders", count, "todayGMV", gmv);
+        return Map.of("todayOrders", count, "todayGMV", gmv == null ? BigDecimal.ZERO : gmv);
     }
 
     public long todayOrderCount(long tenantId) {

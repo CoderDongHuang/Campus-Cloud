@@ -15,7 +15,7 @@ public class EsConfig {
     @Value("${campus.elasticsearch.host:localhost}")
     private String esHost;
 
-    @Value("${campus.elasticsearch.port:19200}")
+    @Value("${campus.elasticsearch.port:9200}")
     private int esPort;
 
     @Bean

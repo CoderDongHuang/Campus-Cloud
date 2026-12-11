@@ -12,7 +12,7 @@ public class SupplierPerformanceSummary {
     private long partialCount;
     private long receivedCount;
     private long cancelledCount;
-    private BigDecimal orderedAmount;
+    private BigDecimal orderedAmount = BigDecimal.ZERO;
     private long acceptedQuantity;
     private long rejectedQuantity;
     private long onTimeEligibleCount;

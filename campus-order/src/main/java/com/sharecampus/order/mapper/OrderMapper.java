@@ -31,11 +31,11 @@ public interface OrderMapper extends BaseMapper<Order> {
     @Select("SELECT worker_id, COUNT(*) AS order_count FROM t_order WHERE worker_id IS NOT NULL GROUP BY worker_id ORDER BY order_count DESC LIMIT 10")
     List<Map<String, Object>> workerRanking();
 
-    @Select("SELECT COALESCE(SUM(actual_amount), 0) FROM t_order WHERE status = 'COMPLETED' AND complete_time >= #{startTime} AND complete_time < #{endTime}")
+    @Select("SELECT SUM(actual_amount) AS gmv FROM t_order WHERE status = 'COMPLETED' AND complete_time >= #{startTime} AND complete_time < #{endTime}")
     java.math.BigDecimal todayGmv(@Param("startTime") LocalDateTime startTime,
                                   @Param("endTime") LocalDateTime endTime);
 
-    @Select("SELECT DATE_FORMAT(complete_time, '%Y-%m-%d') AS day, COUNT(*) AS orders, COALESCE(SUM(actual_amount), 0) AS gmv "
+    @Select("SELECT DATE_FORMAT(complete_time, '%Y-%m-%d') AS day, COUNT(*) AS orders, SUM(actual_amount) AS gmv "
             + "FROM t_order WHERE status = 'COMPLETED' AND complete_time >= #{startTime} AND complete_time < #{endTime} "
             + "GROUP BY DATE_FORMAT(complete_time, '%Y-%m-%d') ORDER BY day")
     List<Map<String, Object>> completedTrend(@Param("startTime") LocalDateTime startTime,

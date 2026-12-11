@@ -1,1 +1,2 @@
 com.sharecampus.common.core.config.JsonConfiguration
+com.sharecampus.common.core.config.WebExceptionConfiguration

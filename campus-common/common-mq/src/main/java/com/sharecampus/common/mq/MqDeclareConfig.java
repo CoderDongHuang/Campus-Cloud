@@ -68,6 +68,9 @@ public class MqDeclareConfig {
     @Bean public Binding deadLetterBinding() { return BindingBuilder.bind(deadLetterQueue()).to(deadLetterExchange()).with("dead.letter.#"); }
 
     // ===== 数据同步(Canal) =====
+    @Bean public DirectExchange canalDataExchange() { return new DirectExchange("canal.data.sync"); }
+    @Bean public Queue canalDataQueue() { return new Queue("canal.data.sync.queue", true); }
+    @Bean public Binding canalDataBinding() { return BindingBuilder.bind(canalDataQueue()).to(canalDataExchange()).with("canal.data.sync.key"); }
     @Bean public DirectExchange canalSyncExchange() { return new DirectExchange("canal.sync.exchange"); }
     @Bean public Binding canalSyncBinding() { return BindingBuilder.bind(dbSyncProductQueue()).to(canalSyncExchange()).with("canal.sync.routing.key"); }
 

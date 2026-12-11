@@ -7,12 +7,12 @@ import java.math.BigDecimal;
 @Data
 public class SupplierReconciliationSummary {
     private long purchaseCount;
-    private BigDecimal totalAmount;
-    private BigDecimal paidAmount;
-    private BigDecimal remainingAmount;
-    private BigDecimal ledgerAmount;
+    private BigDecimal totalAmount = BigDecimal.ZERO;
+    private BigDecimal paidAmount = BigDecimal.ZERO;
+    private BigDecimal remainingAmount = BigDecimal.ZERO;
+    private BigDecimal ledgerAmount = BigDecimal.ZERO;
     private long overdueCount;
-    private BigDecimal overdueAmount;
+    private BigDecimal overdueAmount = BigDecimal.ZERO;
     private long differenceCount;
-    private BigDecimal differenceAmount;
+    private BigDecimal differenceAmount = BigDecimal.ZERO;
 }
