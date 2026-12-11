@@ -18,4 +18,5 @@ public class PayRefund extends BaseEntity {
     private String reason;
     private String status;       // REFUNDING/REFUND_SUCCESS/REFUND_FAIL
     private String channelRefundNo;
+    private java.time.LocalDateTime refundTime;
 }

@@ -60,6 +60,7 @@ async function context(browser, role = 'STUDENT') {
     try { body = request.postDataJSON() } catch { /* multipart uploads have no JSON body */ }
     calls.push({ path, method, body, query: url.search })
     const respond = (data, code = 200, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code, data, message: code === 200 ? 'success' : 'fixture rejected' }) })
+    if (path === '/auth/profile') return respond({id:'7',nickname:'测试同学',phone:'13800138000',avatar:null,cover:null})
     if (path === '/auth/refresh') {
       refreshes++
       await new Promise(resolve => setTimeout(resolve, 150))
@@ -369,7 +370,7 @@ async function context(browser, role = 'STUDENT') {
     }
     if (path === '/coupon/grab/1') { coupons = [{ id: '21', status: 'UNUSED', discountValue: '2.50' }]; return respond(null) }
     if (path === '/product/spu/list') return respond('宿舍保洁'.includes(url.searchParams.get('keyword') || '') ? [{ id: '1', name: '宿舍保洁', description: '预约保洁', categoryId: '1', salesCount: 0 }] : [])
-    if (path === '/product/categories/tree') return respond([{ id: '1', name: '保洁分类' }])
+    if (path === '/product/categories/tree') return respond([{ id: '1', name: '宿舍保洁' }])
     if (path === '/search/hot-keywords') return respond(['保洁'])
     if (path === '/product/spu/1') return respond({ spu: { id: '1', name: '宿舍保洁', description: '预约保洁', status: 1 }, skus: [{ id: largeId, name: '标准服务', price: '12.50', stock: 4 }] })
     if (path === '/order/orders' && method === 'POST') { assert.equal(body.skuId, largeId); assert.equal(body.addressId, largeId); assert.match(body.appointmentTime, /:00$/); return respond(order) }
@@ -414,15 +415,14 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       assert.equal(await page.getByText('仅剩 32 张 · 速抢', { exact: true }).count(), 0)
       await page.getByRole('textbox', { name: '搜索服务' }).fill('无匹配服务')
       await page.getByRole('button', { name: '搜索', exact: true }).click()
-      await page.getByText('暂无匹配服务', { exact: true }).waitFor()
-      await page.getByText('保洁', { exact: true }).click()
-      await page.getByText('宿舍保洁', { exact: true }).waitFor()
+      await page.getByText('当前分类暂无已上架服务', {exact:true}).waitFor()
+      await page.getByRole('textbox', {name:'搜索服务'}).fill('')
       await Promise.all([
         page.waitForResponse(response => response.url().includes('categoryId=1')),
-        page.getByText('保洁分类', { exact: true }).click(),
+        page.locator('.business-grid button').filter({hasText:'宿舍保洁'}).click(),
       ])
       assert.ok(calls.some(call => call.path === '/product/spu/list' && call.query.includes('categoryId=1')))
-      await page.getByText('宿舍保洁', { exact: true }).click()
+      await page.locator('.service-card').first().click()
       await page.waitForURL(`${h5}/student/service/1`)
       await page.getByText('¥12.50', { exact: true }).first().waitFor()
       await ctx.close()
@@ -476,10 +476,10 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       await page.goto(`${h5}/student/service/1`)
       await page.getByText('¥12.50', { exact: true }).first().waitFor()
       await page.getByRole('button', { name: '立即下单' }).click()
-      await page.locator('.van-field input').fill('2026-12-11T10:00')
-      await page.getByRole('button', { name: '提交订单' }).click()
-      await page.waitForURL('**/student/orders')
-      await page.getByText('ORD-UI', { exact: true }).click()
+      const appointment = new Date(Date.now()+2*86400000)
+      await page.getByLabel('预约时间', {exact:true}).fill(new Date(appointment.getTime()-appointment.getTimezoneOffset()*60000).toISOString().slice(0,16))
+      await page.getByRole('button', { name: '提交订单并去支付' }).click()
+      await page.waitForURL('**/student/orders/ORD-UI')
       await page.getByRole('button', { name: '支付', exact: true }).click()
       await clickConfirm(page)
       await page.getByRole('button', { name: '申请退款', exact: true }).waitFor()

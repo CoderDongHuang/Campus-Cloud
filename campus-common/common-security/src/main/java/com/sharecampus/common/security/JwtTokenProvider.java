@@ -71,6 +71,7 @@ public class JwtTokenProvider {
                 .subject(String.valueOf(userId))                   // sub: 用户ID
                 .claim("purpose", userType == null ? "refresh" : "access")
                 .claim("tid", tenantId)                            // 租户ID
+                .claim("cv", credentialVersion(tenantId, userId))
                 .claim("typ", userType != null ? userType : "")    // 用户类型
                 .claim("rol", roles != null ? String.join(",", roles) : "") // 角色
                 .issuedAt(now)
@@ -110,6 +111,9 @@ public class JwtTokenProvider {
     public boolean validateToken(String token) {
         try {
             Claims claims = parseClaims(token);
+            Number version = claims.get("cv", Number.class);
+            if ((version == null ? 0L : version.longValue()) != credentialVersion(
+                    claims.get("tid", Long.class), Long.valueOf(claims.getSubject()))) return false;
             if (redisTemplate != null && claims.getId() != null
                     && Boolean.TRUE.equals(redisTemplate.hasKey("token:blacklist:" + claims.getId()))) {
                 return false;
@@ -137,5 +141,11 @@ public class JwtTokenProvider {
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+    }
+
+    private long credentialVersion(Long tenantId, Long userId) {
+        if (redisTemplate == null) return 0;
+        String version = redisTemplate.opsForValue().get("token:version:" + tenantId + ":" + userId);
+        return version == null ? 0 : Long.parseLong(version);
     }
 }

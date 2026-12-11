@@ -248,6 +248,22 @@ public class MaintenanceService {
         return request;
     }
 
+    @Transactional
+    public MaintenanceRequest createWithContact(String requestId, Long spaceId, Long assetId, String title,
+            String description, String priority, String contactName, String contactPhone) {
+        requireText(contactName, 50);
+        if (contactPhone == null || !contactPhone.matches("1[3-9]\\d{9}")) throw new BizException(ErrorCode.PARAM_ERROR);
+        MaintenanceRequest request = create(requestId, spaceId, assetId, title, description, priority);
+        if (request.getContactName() != null && (!request.getContactName().equals(contactName)
+                || !Objects.equals(request.getContactPhone(), contactPhone))) throw new BizException(ErrorCode.PARAM_ERROR);
+        requests.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<MaintenanceRequest>()
+                .eq(MaintenanceRequest::getId, request.getId()).set(MaintenanceRequest::getContactName, contactName)
+                .set(MaintenanceRequest::getContactPhone, contactPhone));
+        request.setContactName(contactName);
+        request.setContactPhone(contactPhone);
+        return request;
+    }
+
     public List<MaintenanceRequest> list(String status, int page) {
         if (page < 1 || page > 10000) throw new BizException(ErrorCode.PARAM_ERROR);
         var query = new LambdaQueryWrapper<MaintenanceRequest>().eq(status != null && !status.isBlank(), MaintenanceRequest::getStatus, status);
@@ -719,5 +735,10 @@ public class MaintenanceService {
         entry.setToStatus(to);
         entry.setDetail(detail);
         logs.insert(entry);
+        if (request.getUserId() != null && request.getUserId() > 0) {
+            mqSender.send(com.sharecampus.common.mq.MqConstants.IM_EXCHANGE, com.sharecampus.common.mq.MqConstants.IM_SYSTEM_KEY,
+                    com.sharecampus.common.mq.MqMessage.of("maintenance.progress", "maintenance-" + request.getId()
+                            + ":" + request.getUserId() + ":报修进度:" + request.getTitle() + " · " + detail));
+        }
     }
 }

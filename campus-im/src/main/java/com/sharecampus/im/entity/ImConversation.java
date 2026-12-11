@@ -1,0 +1,22 @@
+package com.sharecampus.im.entity;
+
+import lombok.Data;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.mapping.Document;
+import org.springframework.data.mongodb.core.index.CompoundIndex;
+import java.util.Date;
+
+@Data
+@Document("im_conversation")
+@CompoundIndex(name="tenant_member_time", def="{'tenantId':1,'studentId':1,'updatedAt':-1}")
+public class ImConversation {
+    @Id private String id;
+    private Long tenantId;
+    private String sessionId;
+    private String type;
+    private Long studentId;
+    private Long workerId;
+    private String studentName;
+    private String title;
+    private Date updatedAt;
+}

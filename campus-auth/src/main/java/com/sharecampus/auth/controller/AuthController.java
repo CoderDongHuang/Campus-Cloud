@@ -16,6 +16,28 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final com.sharecampus.auth.service.AccountService accountService;
+
+    @GetMapping("/profile")
+    public Result<Map<String, Object>> profile() { return Result.success(accountService.profile()); }
+
+    @PutMapping("/profile")
+    public Result<Void> updateProfile(@RequestBody Map<String, String> body) {
+        accountService.updateProfile(body);
+        return Result.success();
+    }
+
+    @PutMapping("/phone")
+    public Result<Void> changePhone(@RequestBody Map<String, String> body) {
+        accountService.changePhone(body.get("password"), body.get("phone"), body.get("code"));
+        return Result.success();
+    }
+
+    @PutMapping("/password")
+    public Result<Void> changePassword(@RequestBody Map<String, String> body) {
+        accountService.changePassword(body.get("oldPassword"), body.get("newPassword"));
+        return Result.success();
+    }
 
     /** 密码登录 */
     @PostMapping("/login")

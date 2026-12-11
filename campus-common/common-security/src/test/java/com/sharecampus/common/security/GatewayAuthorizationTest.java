@@ -26,6 +26,10 @@ class GatewayAuthorizationTest {
 
     @Test void untrustedDirectServiceRequestRejected() throws Exception {
         assertEquals(401, request("/api/v1/order/my", "ADMIN", false));
+        assertEquals(401, request("/api/v1/auth/profile", "STUDENT", false));
+        assertEquals(401, request("/api/v1/auth/phone", "STUDENT", false));
+        assertEquals(401, request("/api/v1/auth/password", "STUDENT", false));
+        assertEquals(200, request("/api/v1/auth/profile", "STUDENT", true));
     }
 
     @Test void campusCallbackAllowsGatewayEnvelopeAndStillRejectsDirectRequests() throws Exception {

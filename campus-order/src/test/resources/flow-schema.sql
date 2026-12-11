@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS maintenance_sla_policy (
  is_deleted TINYINT DEFAULT 0, UNIQUE KEY uk_sla_priority(tenant_id,priority)
 );
 CREATE TABLE IF NOT EXISTS maintenance_request (
+ contact_name VARCHAR(50), contact_phone VARCHAR(20),
  id BIGINT NOT NULL PRIMARY KEY, tenant_id BIGINT NOT NULL DEFAULT 0, request_no VARCHAR(32) NOT NULL,
  request_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, space_id BIGINT NOT NULL, asset_id BIGINT, worker_id BIGINT,
  scheduled_start_at DATETIME, scheduled_end_at DATETIME, required_skill VARCHAR(64),

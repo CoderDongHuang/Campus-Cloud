@@ -11,6 +11,8 @@ import java.math.BigDecimal;
 @EqualsAndHashCode(callSuper = true)
 @TableName("product_spu")
 public class ProductSpu extends BaseEntity {
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private java.math.BigDecimal startingPrice;
     private Long categoryId;
     private String name;
     private String description;

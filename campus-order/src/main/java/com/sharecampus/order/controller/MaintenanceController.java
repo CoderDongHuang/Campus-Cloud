@@ -20,7 +20,8 @@ public class MaintenanceController {
     private final MaintenanceService service;
     private final MaintenanceSchedulingService scheduling;
     private final MaintenanceInspectionService inspections;
-    record CreateRequest(String requestId, Long spaceId, Long assetId, String title, String description, String priority) {}
+    private final com.sharecampus.order.feign.UserOrderClient userClient;
+    record CreateRequest(String requestId, Long spaceId, Long assetId, String title, String description, String priority, String contactName, String contactPhone) {}
     record QuoteRequest(BigDecimal amount) {}
     record AssignRequest(Long workerId, LocalDateTime scheduledStartAt, Integer durationMinutes, String requiredSkill) {}
     record CheckinRequest(String note, String photo) {}
@@ -111,8 +112,15 @@ public class MaintenanceController {
 
     @PostMapping
     public Result<MaintenanceRequest> create(@RequestBody CreateRequest request) {
-        return Result.success(service.create(request.requestId(), request.spaceId(), request.assetId(),
-                request.title(), request.description(), request.priority()));
+        String name = request.contactName();
+        String phone = request.contactPhone();
+        if (name == null && phone == null) {
+            Map<String, Object> contact = userClient.contact(AccessGuard.userId()).getData();
+            name = String.valueOf(contact.get("nickname"));
+            phone = String.valueOf(contact.get("phone"));
+        }
+        return Result.success(service.createWithContact(request.requestId(), request.spaceId(), request.assetId(),
+                request.title(), request.description(), request.priority(), name, phone));
     }
 
     @GetMapping
@@ -123,7 +131,11 @@ public class MaintenanceController {
 
     @GetMapping("/{id}")
     public Result<Map<String, Object>> detail(@PathVariable Long id) {
-        return Result.success(service.detail(id));
+        Map<String, Object> result = new java.util.HashMap<>(service.detail(id));
+        MaintenanceRequest request = (MaintenanceRequest) result.get("request");
+        if (request.getUserId() != null && request.getUserId() > 0) result.put("studentContact", userClient.contact(request.getUserId()).getData());
+        if (request.getWorkerId() != null) result.put("workerContact", userClient.contact(request.getWorkerId()).getData());
+        return Result.success(result);
     }
 
     @PutMapping("/admin/{id}/quote")

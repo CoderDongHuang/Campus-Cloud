@@ -7,6 +7,7 @@ const route = useRoute()
 const isCollapse = ref(false)
 
 const menuItems = [
+  { path: '/messages', title: '消息工作台', icon: 'ChatDotRound' },
   { path: '/dashboard', title: '数据大盘', icon: 'DataAnalysis' },
   { path: '/product', title: '商品管理', icon: 'Goods' },
   { path: '/order', title: '订单管理', icon: 'Document' },

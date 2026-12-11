@@ -94,6 +94,29 @@ class PaymentFlowIntegrationTest {
         when(channel.refundWithId(anyString(),anyString(),any(),any(),anyString())).thenAnswer(invocation -> "MOCK-"+invocation.getArgument(0));
         when(channel.queryRefund(anyString())).thenReturn("SUCCESS");
     }
+
+    @Test void billingUsesPaymentAndSuccessfulRefundDatesWithTenantAndOwnerIsolation() {
+        jdbc.update("INSERT INTO pay_order(id,tenant_id,pay_order_no,order_id,order_no,user_id,amount,status,pay_time,create_time) VALUES "
+                + "(1,3,'PAY1',1,'ORD1',7,10.10,'PAY_SUCCESS','2026-12-31 23:59:59','2026-12-01 10:00:00'),"
+                + "(2,3,'PAY2',2,'ORD2',8,99.99,'PAY_SUCCESS','2026-12-31 23:59:59','2026-12-01 10:00:00'),"
+                + "(3,4,'PAY3',3,'ORD3',7,88.88,'PAY_SUCCESS','2026-12-31 23:59:59','2026-12-01 10:00:00'),"
+                + "(4,3,'PAY4',4,'ORD4',7,77.77,'PAYING',NULL,'2026-12-01 10:00:00')");
+        jdbc.update("INSERT INTO pay_refund(id,tenant_id,refund_no,pay_order_no,order_no,refund_amount,status,refund_time,create_time,update_time) "
+                + "VALUES (1,3,'RF1','PAY1','ORD1',5.05,'REFUND_SUCCESS','2027-01-01 00:00:00','2026-12-31 23:00:00','2026-12-31 23:00:00')");
+        var controller = new com.sharecampus.payment.controller.BillingController(jdbc);
+        var december = controller.bills(java.time.LocalDate.of(2026,12,1),java.time.LocalDate.of(2026,12,31),"ALL",1,30).getData();
+        assertEquals(new BigDecimal("10.10"), december.get("expense"));
+        assertEquals(0, new BigDecimal(december.get("refund").toString()).signum());
+        assertEquals(1L, december.get("total"));
+        var january = controller.bills(java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,1,31),"REFUND",1,1).getData();
+        assertEquals(new BigDecimal("5.05"), january.get("refund"));
+        assertEquals(new BigDecimal("-5.05"), january.get("netExpense"));
+        assertEquals(1L, january.get("total"));
+        var nextPage = controller.bills(java.time.LocalDate.of(2027,1,1),java.time.LocalDate.of(2027,1,31),"REFUND",2,1).getData();
+        assertTrue(((List<?>)nextPage.get("entries")).isEmpty());
+        identity(7L,3L,"WORKER");
+        assertThrows(BizException.class, () -> controller.bills(java.time.LocalDate.of(2026,12,1),java.time.LocalDate.of(2026,12,31),"ALL",1,30));
+    }
     @Test void mockPaymentCompletesAndRepeatedRequestReusesRow() {
         configureMock();
         var first=service.pay(1L,"ORD-1",new BigDecimal("12.50"),7L);

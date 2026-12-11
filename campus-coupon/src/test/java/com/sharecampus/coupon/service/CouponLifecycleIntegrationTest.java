@@ -35,6 +35,7 @@ class CouponLifecycleIntegrationTest {
     @MapperScan("com.sharecampus.coupon.mapper")
     @Import({CouponService.class, MybatisPlusConfig.class})
     static class Config {
+        @Bean com.sharecampus.common.mq.MqSender sender() { return mock(com.sharecampus.common.mq.MqSender.class); }
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
             if (mysqlBase != null) {

@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS pay_order (
     KEY test_index_2 (order_no)
 );
 CREATE TABLE IF NOT EXISTS pay_refund (
+    refund_time TIMESTAMP,
     id BIGINT NOT NULL,
     tenant_id BIGINT DEFAULT 0,
     refund_no VARCHAR(32) NOT NULL,

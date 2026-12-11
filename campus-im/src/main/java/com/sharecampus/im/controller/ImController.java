@@ -15,6 +15,32 @@ public class ImController {
 
     private final ImService imService;
 
+    @GetMapping("/sessions")
+    public Result<List<java.util.Map<String, Object>>> sessions(@RequestParam(defaultValue="1") int page,
+                                                               @RequestParam(defaultValue="30") int size) {
+        return Result.success(imService.sessions(page, size));
+    }
+
+    @PostMapping("/sessions/{sessionId}")
+    public Result<java.util.Map<String, Object>> open(@PathVariable String sessionId) {
+        return Result.success(imService.open(sessionId));
+    }
+
+    @GetMapping("/sessions/{sessionId}")
+    public Result<java.util.Map<String, Object>> session(@PathVariable String sessionId) {
+        return Result.success(imService.sessionInfo(sessionId));
+    }
+
+    @GetMapping("/admin/students")
+    public Result<List<java.util.Map<String, Object>>> students(@RequestParam(defaultValue="0") long afterId) {
+        return Result.success(imService.students(afterId));
+    }
+
+    @PostMapping("/admin/students/{studentId}/contact")
+    public Result<java.util.Map<String, Object>> contactStudent(@PathVariable Long studentId) {
+        return Result.success(imService.contactStudent(studentId));
+    }
+
     @PostMapping("/messages/{sessionId}")
     public Result<ImMessage> send(@PathVariable String sessionId, @RequestBody ImMessage message) {
         message.setSessionId(sessionId);

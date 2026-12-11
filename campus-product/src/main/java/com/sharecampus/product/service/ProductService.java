@@ -41,6 +41,22 @@ public class ProductService {
 
     // ==================== 类目 ====================
 
+    public ProductCategory saveCategory(ProductCategory category) {
+        AccessGuard.requireRole("ADMIN");
+        if (category.getName() == null || category.getName().isBlank() || category.getName().length() > 50)
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        category.setId(null);
+        category.setTenantId(AccessGuard.tenantId());
+        category.setParentId(0L);
+        category.setStatus(1);
+        category.setIsDeleted(0);
+        category.setCreateTime(null);
+        category.setUpdateTime(null);
+        if (category.getSortOrder() == null) category.setSortOrder(0);
+        categoryMapper.insert(category);
+        return category;
+    }
+
     public List<ProductCategory> categoryTree() {
         List<ProductCategory> all = categoryMapper.selectList(
                 new LambdaQueryWrapper<ProductCategory>()
@@ -48,10 +64,10 @@ public class ProductService {
                         .orderByAsc(ProductCategory::getSortOrder));
         // 构建树：先返回顶级，再嵌套子级
         Map<Long, List<ProductCategory>> childrenMap = all.stream()
-                .filter(c -> c.getParentId() != 0)
+                .filter(c -> c.getParentId() != null && c.getParentId() != 0)
                 .collect(Collectors.groupingBy(ProductCategory::getParentId));
         return all.stream()
-                .filter(c -> c.getParentId() == 0)
+                .filter(c -> c.getParentId() == null || c.getParentId() == 0)
                 .peek(c -> c.setChildren(childrenMap.getOrDefault(c.getId(), Collections.emptyList())))
                 .collect(Collectors.toList());
     }
@@ -70,7 +86,14 @@ public class ProductService {
             // 记录搜索热词
             redisTemplate.opsForZSet().incrementScore("hot:search:" + AccessGuard.tenantId(), keyword, 1);
         }
-        return spuMapper.selectList(wrapper);
+        List<ProductSpu> products = spuMapper.selectList(wrapper);
+        if (products.isEmpty()) return products;
+        List<ProductSku> skus = skuMapper.selectList(new LambdaQueryWrapper<ProductSku>()
+                .in(ProductSku::getSpuId, products.stream().map(ProductSpu::getId).toList()).gt(ProductSku::getStock, 0));
+        Map<Long, java.math.BigDecimal> prices = new HashMap<>();
+        for (ProductSku sku : skus) prices.merge(sku.getSpuId(), sku.getPrice(), java.math.BigDecimal::min);
+        for (ProductSpu product : products) product.setStartingPrice(prices.get(product.getId()));
+        return products;
     }
 
     // ==================== 商品详情 ====================

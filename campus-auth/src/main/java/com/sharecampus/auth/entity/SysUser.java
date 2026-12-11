@@ -23,6 +23,7 @@ public class SysUser extends BaseEntity {
     private String nickname;
     /** 头像 */
     private String avatar;
+    private String cover;
     /** 用户类型：STUDENT / WORKER / ADMIN */
     private String userType;
     /** 状态：1=正常 0=禁用 */

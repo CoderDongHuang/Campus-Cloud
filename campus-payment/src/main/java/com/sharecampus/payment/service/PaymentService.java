@@ -154,6 +154,7 @@ public class PaymentService {
         }
         if (amount.signum() == 0) {
             refund.setStatus("REFUND_SUCCESS");
+            refund.setRefundTime(LocalDateTime.now());
             payRefundMapper.updateById(refund);
             return refund;
         }
@@ -165,6 +166,7 @@ public class PaymentService {
         } catch (RuntimeException exception) {
             refund.setStatus("REFUND_FAILED");
         }
+        if ("REFUND_SUCCESS".equals(refund.getStatus())) refund.setRefundTime(LocalDateTime.now());
         payRefundMapper.updateById(refund);
         return refund;
     }
