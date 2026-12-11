@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { appUrl } from '@shared/utils/navigation'
-import AvatarCropper from '@/components/AvatarCropper.vue'
+import ImageCropper from '@/components/ImageCropper.vue'
 const profile = ref<any>({})
 const school = ref<any>(null)
 const avatar = ref('')
@@ -28,6 +28,9 @@ const coverInput = ref<HTMLInputElement>()
 const urls = new Set<string>()
 const cropFile = ref<File>()
 const cropError = ref('')
+const cropKind = ref<'avatar'|'cover'>('avatar')
+const cropRatio = ref(1)
+const coverElement = ref<HTMLElement>()
 async function image(url:string) {
   if (!url) return ''
   if (/^https?:\/\//.test(url)) return url
@@ -60,12 +63,10 @@ async function upload(kind:'avatar'|'cover',event:Event) {
     input.value = ''; return showFailToast('请选择不超过 10MB 的 PNG、JPEG 或 WebP 图片')
   }
   input.value = ''
-  if (kind === 'avatar') {
-    cropError.value = ''
-    cropFile.value = file
-    return
-  }
-  await saveImage(kind, file)
+  cropError.value = ''
+  cropKind.value = kind
+  cropRatio.value = kind === 'avatar' ? 1 : (coverElement.value!.clientWidth / coverElement.value!.clientHeight)
+  cropFile.value = file
 }
 async function saveImage(kind:'avatar'|'cover',file:File) {
   if (uploadBusy.value) return
@@ -84,12 +85,11 @@ async function saveImage(kind:'avatar'|'cover',file:File) {
     if (previous) { URL.revokeObjectURL(previous); urls.delete(previous) }
     if (kind === 'avatar') avatar.value = preview
     else cover.value = preview
-    if (kind === 'avatar') cropFile.value = undefined
+    cropFile.value = undefined
     showSuccessToast(kind === 'avatar' ? '头像已保存' : '封面已保存')
   } catch (failure:any) {
     const message = failure.message || '图片上传失败'
-    if (kind === 'avatar') cropError.value = message
-    else showFailToast(message)
+    cropError.value = message
   }
   finally { uploadBusy.value = false }
 }
@@ -129,8 +129,8 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
 </script>
 <template>
   <div class="profile-page">
-    <AvatarCropper v-if="cropFile" :file="cropFile" :saving="uploadBusy" :error="cropError" @cancel="cropFile=undefined" @confirm="saveImage('avatar',$event)" />
-    <section class="cover" :style="cover ? {backgroundImage:'url(' + cover + ')'} : {}">
+    <ImageCropper v-if="cropFile" :file="cropFile" :kind="cropKind" :aspect-ratio="cropRatio" :saving="uploadBusy" :error="cropError" @cancel="cropFile=undefined" @confirm="saveImage(cropKind,$event)" />
+    <section ref="coverElement" class="cover" :style="cover ? {backgroundImage:'url(' + cover + ')'} : {}">
       <div class="cover-shade"></div><header><h1>我的</h1><button :disabled="uploadBusy" @click="coverInput?.click()"><van-icon name="photograph" /> 更换封面</button></header>
       <div class="identity"><button class="avatar" aria-label="更换头像" :disabled="uploadBusy" @click="avatarInput?.click()"><img v-if="avatar" :src="avatar" alt="我的头像" /><van-icon v-else name="user-o" size="35" /><span><van-icon name="photograph" size="12" /></span></button><div><h2>{{ profile.nickname || '校园用户' }}</h2><p>{{ profile.phone }}</p></div></div>
       <input ref="avatarInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="头像文件" @change="upload('avatar',$event)" /><input ref="coverInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="封面文件" @change="upload('cover',$event)" />

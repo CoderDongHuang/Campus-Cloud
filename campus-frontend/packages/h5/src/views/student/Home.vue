@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { showFailToast } from 'vant'
 import http from '@shared/utils/request'
@@ -9,12 +9,18 @@ const services = ref<any[]>([])
 const categories = ref<any[]>([])
 const selectedBusiness = ref('')
 const loading = ref(false)
-const businesses = [
-  { name:'校园报修', icon:'setting-o', color:'#e5f3ed', description:'公共设施与宿舍报修' },
-  { name:'宿舍保洁', icon:'brush-o', color:'#e8eefb', description:'预约上门清洁' },
-  { name:'洗衣服务', icon:'cluster-o', color:'#f8eddd', description:'衣物清洗与护理' },
-  { name:'家电维修', icon:'underway-o', color:'#f5e9ee', description:'家电检修与维护' },
-]
+const businessStyles:Record<string, {icon:string; color:string}> = {
+  校园报修:{icon:'setting-o',color:'#e5f3ed'},
+  宿舍保洁:{icon:'brush-o',color:'#e8eefb'},
+  洗衣服务:{icon:'cluster-o',color:'#f8eddd'},
+  家电维修:{icon:'underway-o',color:'#f5e9ee'},
+  电脑维护:{icon:'desktop-o',color:'#e8eefb'},
+  自行车维修:{icon:'logistics',color:'#edf3de'},
+  宿舍搬运:{icon:'bag-o',color:'#faebdf'},
+  生活安装:{icon:'edit',color:'#ece8f7'},
+}
+const businesses = computed(() => ['校园报修', ...categories.value.filter(item => item.name !== '校园报修').map(item => item.name)]
+  .map(name => ({name,...(businessStyles[name] || {icon:'apps-o',color:'#e5efef'})})))
 async function loadServices() {
   loading.value = true
   try {
@@ -42,7 +48,7 @@ onMounted(async () => {
     <section class="business-grid" aria-label="校园业务">
       <button v-for="business in businesses" :key="business.name" :class="{selected:selectedBusiness === business.name}" @click="selectBusiness(business.name)">
         <span class="business-icon" :style="{background:business.color}"><van-icon :name="business.icon" size="27" /></span>
-        <strong>{{ business.name }}</strong><small>{{ business.description }}</small>
+        <strong>{{ business.name }}</strong>
       </button>
     </section>
     <button class="coupon-entry" @click="router.push('/student/coupon')"><span><strong>校园优惠</strong><small>查看可领优惠券与已领券</small></span><van-icon name="arrow" /></button>
@@ -65,10 +71,10 @@ h1 { font-size:27px; margin:0; letter-spacing:1px; } header p { margin:6px 0 0; 
 .search { margin:24px 0; background:#fff; border:1px solid #e4eceb; border-radius:14px; display:flex; align-items:center; gap:10px; padding:12px 14px; }
 .search input { min-width:0; flex:1; border:0; outline:none; background:none; font-size:14px; }
 .search button { background:none; border:0; color:#117e78; }
-.business-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-.business-grid button { text-align:left; padding:16px; background:#fff; border:1px solid transparent; border-radius:18px; display:flex; flex-direction:column; gap:9px; color:inherit; }
+.business-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.business-grid button { text-align:center; align-items:center; padding:14px 2px; background:#fff; border:1px solid transparent; border-radius:14px; display:flex; flex-direction:column; gap:9px; color:inherit; }
 .business-grid button.selected { border-color:#117e78; } .business-icon { display:grid; place-items:center; width:48px; height:48px; border-radius:14px; }
-.business-grid strong { font-size:16px; } small { color:#7a898f; line-height:1.5; font-size:12px; }
+.business-grid strong { font-size:12px; } small { color:#7a898f; line-height:1.5; font-size:12px; }
 .coupon-entry { width:100%; margin-top:20px; display:flex; justify-content:space-between; align-items:center; text-align:left; padding:18px; border:0; border-radius:16px; background:#e3efea; color:#23574c; }
 .coupon-entry span { display:flex; flex-direction:column; gap:5px; } .coupon-entry small { color:#54786e; }
 h2 { font-size:19px; margin:26px 0 14px; } .service-list { display:flex; flex-direction:column; gap:12px; }
