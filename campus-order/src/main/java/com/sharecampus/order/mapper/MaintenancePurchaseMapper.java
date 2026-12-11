@@ -17,19 +17,19 @@ public interface MaintenancePurchaseMapper extends BaseMapper<MaintenancePurchas
     java.util.List<MaintenancePurchase> overduePaymentsAcrossTenants(@org.apache.ibatis.annotations.Param("today") java.time.LocalDate today);
     @Select("""
             SELECT COUNT(*) AS purchase_count,
-                COALESCE(SUM(CASE WHEN p.status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open_count,
-                COALESCE(SUM(CASE WHEN p.status = 'PARTIAL' THEN 1 ELSE 0 END), 0) AS partial_count,
-                COALESCE(SUM(CASE WHEN p.status = 'RECEIVED' THEN 1 ELSE 0 END), 0) AS received_count,
-                COALESCE(SUM(CASE WHEN p.status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelled_count,
-                COALESCE(SUM(CASE WHEN p.status <> 'CANCELLED' THEN p.total_amount ELSE 0 END), 0) AS ordered_amount,
-                COALESCE(SUM(detail.accepted_quantity), 0) AS accepted_quantity,
-                COALESCE(SUM(detail.rejected_quantity), 0) AS rejected_quantity,
-                COALESCE(SUM(CASE WHEN p.status = 'RECEIVED' AND p.expected_delivery_on IS NOT NULL
-                    AND p.received_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS on_time_eligible_count,
-                COALESCE(SUM(CASE WHEN p.status = 'RECEIVED' AND CAST(p.received_at AS DATE) <= p.expected_delivery_on
-                    THEN 1 ELSE 0 END), 0) AS on_time_count,
-                COALESCE(SUM(CASE WHEN p.status IN ('OPEN','PARTIAL') AND p.expected_delivery_on < #{today}
-                    THEN 1 ELSE 0 END), 0) AS overdue_purchase_count
+                SUM(CASE WHEN p.status = 'OPEN' THEN 1 ELSE 0 END) AS open_count,
+                SUM(CASE WHEN p.status = 'PARTIAL' THEN 1 ELSE 0 END) AS partial_count,
+                SUM(CASE WHEN p.status = 'RECEIVED' THEN 1 ELSE 0 END) AS received_count,
+                SUM(CASE WHEN p.status = 'CANCELLED' THEN 1 ELSE 0 END) AS cancelled_count,
+                SUM(CASE WHEN p.status <> 'CANCELLED' THEN p.total_amount ELSE 0 END) AS ordered_amount,
+                SUM(detail.accepted_quantity) AS accepted_quantity,
+                SUM(detail.rejected_quantity) AS rejected_quantity,
+                SUM(CASE WHEN p.status = 'RECEIVED' AND p.expected_delivery_on IS NOT NULL
+                    AND p.received_at IS NOT NULL THEN 1 ELSE 0 END) AS on_time_eligible_count,
+                SUM(CASE WHEN p.status = 'RECEIVED' AND CAST(p.received_at AS DATE) <= p.expected_delivery_on
+                    THEN 1 ELSE 0 END) AS on_time_count,
+                SUM(CASE WHEN p.status IN ('OPEN','PARTIAL') AND p.expected_delivery_on < #{today}
+                    THEN 1 ELSE 0 END) AS overdue_purchase_count
             FROM maintenance_purchase p
             LEFT JOIN (
                 SELECT tenant_id, purchase_id, SUM(received_quantity) AS accepted_quantity,
@@ -64,17 +64,17 @@ public interface MaintenancePurchaseMapper extends BaseMapper<MaintenancePurchas
 
     @Select("""
             SELECT COUNT(*) AS purchase_count,
-                COALESCE(SUM(p.total_amount), 0) AS total_amount,
-                COALESCE(SUM(p.paid_amount), 0) AS paid_amount,
-                COALESCE(SUM(p.total_amount - p.paid_amount), 0) AS remaining_amount,
-                COALESCE(SUM(COALESCE(ledger.ledger_amount, 0)), 0) AS ledger_amount,
-                COALESCE(SUM(CASE WHEN p.payment_due_on < #{asOfDate} AND p.total_amount > p.paid_amount
-                    THEN 1 ELSE 0 END), 0) AS overdue_count,
-                COALESCE(SUM(CASE WHEN p.payment_due_on < #{asOfDate} AND p.total_amount > p.paid_amount
-                    THEN p.total_amount - p.paid_amount ELSE 0 END), 0) AS overdue_amount,
-                COALESCE(SUM(CASE WHEN p.paid_amount <> COALESCE(ledger.ledger_amount, 0)
-                    THEN 1 ELSE 0 END), 0) AS difference_count,
-                COALESCE(SUM(ABS(p.paid_amount - COALESCE(ledger.ledger_amount, 0))), 0) AS difference_amount
+                SUM(p.total_amount) AS total_amount,
+                SUM(p.paid_amount) AS paid_amount,
+                SUM(p.total_amount - p.paid_amount) AS remaining_amount,
+                SUM(COALESCE(ledger.ledger_amount, 0)) AS ledger_amount,
+                SUM(CASE WHEN p.payment_due_on < #{asOfDate} AND p.total_amount > p.paid_amount
+                    THEN 1 ELSE 0 END) AS overdue_count,
+                SUM(CASE WHEN p.payment_due_on < #{asOfDate} AND p.total_amount > p.paid_amount
+                    THEN p.total_amount - p.paid_amount ELSE 0 END) AS overdue_amount,
+                SUM(CASE WHEN p.paid_amount <> COALESCE(ledger.ledger_amount, 0)
+                    THEN 1 ELSE 0 END) AS difference_count,
+                SUM(ABS(p.paid_amount - COALESCE(ledger.ledger_amount, 0))) AS difference_amount
             """ + RECONCILIATION_FROM)
     SupplierReconciliationSummary reconciliationSummary(@Param("tenantId") long tenantId,
                                                         @Param("supplierId") Long supplierId,

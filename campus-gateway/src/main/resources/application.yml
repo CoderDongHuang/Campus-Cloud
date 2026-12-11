@@ -3,6 +3,11 @@ server:
   port: 8080
 
 spring:
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
   cloud:
     gateway:
       httpclient:
@@ -49,9 +54,9 @@ spring:
           predicates:
             - Path=/api/v1/im/**
         - id: campus-im-ws
-          uri: lb://campus-im
+          uri: ${CAMPUS_IM_WEBSOCKET_URI:ws://localhost:9090}
           predicates:
-            - Path=/ws/**
+            - Path=/ws,/ws/**
         - id: campus-notify
           uri: lb://campus-notify
           predicates:
@@ -75,7 +80,7 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOriginPatterns: "${CAMPUS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001,http://localhost:5173}"
+            allowedOriginPatterns: "${CAMPUS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:5173}"
             allowedMethods: "GET,POST,PUT,DELETE,OPTIONS"
             allowedHeaders: "*"
             allowCredentials: true

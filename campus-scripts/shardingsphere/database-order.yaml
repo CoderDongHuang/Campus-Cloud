@@ -255,7 +255,9 @@ rules:
         type: INLINE
         props:
           algorithm-expression: t_order_${order_id % 16}
+          allow-range-query-with-inline-sharding: true
       t_order_snapshot-table:
         type: INLINE
         props:
           algorithm-expression: t_order_snapshot_${order_id % 16}
+          allow-range-query-with-inline-sharding: true

@@ -130,6 +130,7 @@ public class ProductService {
         try {
             Map<String, Object> product = new HashMap<>();
             product.put("id", spu.getId());
+            product.put("tenantId", spu.getTenantId());
             product.put("name", spu.getName());
             product.put("description", spu.getDescription());
             product.put("status", spu.getStatus());

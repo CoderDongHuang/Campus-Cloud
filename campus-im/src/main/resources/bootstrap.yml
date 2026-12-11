@@ -5,8 +5,12 @@ spring:
     nacos:
       discovery:
         enabled: true
+        server-addr: ${NACOS_SERVER_ADDR:localhost:8848}
+        namespace: ${NACOS_NAMESPACE:campus-cloud}
       config:
         enabled: true
+        server-addr: ${NACOS_SERVER_ADDR:localhost:8848}
+        namespace: ${NACOS_NAMESPACE:campus-cloud}
 
 jasypt:
   encryptor:

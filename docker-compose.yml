@@ -17,7 +17,8 @@ services:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
       TZ: Asia/Shanghai
     volumes:
-      - ./campus-scripts/sql:/docker-entrypoint-initdb.d   # 自动执行建库脚本
+      - ./campus-scripts/sql:/opt/campus/sql:ro
+      - ./campus-scripts/docker/init-mysql.sh:/docker-entrypoint-initdb.d/00-campus.sh:ro
       - mysql-data:/var/lib/mysql
     command:
       - --default-authentication-plugin=mysql_native_password
@@ -79,7 +80,7 @@ services:
 
   # ==================== MinIO 对象存储 ====================
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
     container_name: campus-minio
     restart: unless-stopped
     ports:
@@ -87,7 +88,7 @@ services:
       - "9001:9001"     # 控制台 http://localhost:9001
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
-      MINIO_ROOT_PASS: ${MINIO_SECRET_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
     command: server /data --console-address ":9001"
     volumes:
       - minio-data:/data

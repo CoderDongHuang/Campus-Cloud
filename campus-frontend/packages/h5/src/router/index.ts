@@ -22,7 +22,7 @@ const router = createRouter({
   ],
 })
 router.beforeEach((to, _from, next) => {
-  const fragment = new URLSearchParams(window.location.hash.slice(1))
+  const fragment = new URLSearchParams(to.hash.slice(1))
   const encodedSession = fragment.get('session')
   if (encodedSession) {
     try {
@@ -31,7 +31,8 @@ router.beforeEach((to, _from, next) => {
         if (session[key] != null) localStorage.setItem(key, session[key])
       }
     } catch { localStorage.removeItem('accessToken') }
-    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    next({ path: to.path, query: to.query, hash: '', replace: true })
+    return
   }
   // Accept existing access-token links and remove credentials from the address bar.
   if (typeof to.query.token === 'string') {

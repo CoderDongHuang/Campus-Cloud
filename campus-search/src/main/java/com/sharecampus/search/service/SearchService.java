@@ -29,7 +29,7 @@ public class SearchService {
     /** 商品搜索 */
     public List<ProductDoc> search(String keyword, int page, int size, Long tenantId) throws Exception {
         // 记录热词
-        redisTemplate.opsForZSet().incrementScore("hot:search", keyword, 1);
+        redisTemplate.opsForZSet().incrementScore("hot:search:" + tenantId, keyword, 1);
 
         SearchResponse<ProductDoc> response = esClient.search(s -> s
                 .index("campus_product_spu")
@@ -50,7 +50,7 @@ public class SearchService {
 
     /** 热搜词 TOP N */
     public java.util.List<String> hotKeywords(int topN) {
-        var set = redisTemplate.opsForZSet().reverseRange("hot:search", 0, topN - 1);
+        var set = redisTemplate.opsForZSet().reverseRange("hot:search:" + com.sharecampus.common.security.AccessGuard.tenantId(), 0, topN - 1);
         return set != null ? new java.util.ArrayList<>(set) : java.util.Collections.emptyList();
     }
 
@@ -75,6 +75,7 @@ public class SearchService {
                 } else {
                     ProductDoc doc = new ProductDoc();
                     doc.setSpuId(Long.valueOf(spuId));
+                    doc.setTenantId(row.get("tenant_id") == null ? 0L : Long.valueOf(row.get("tenant_id").toString()));
                     doc.setName((String) row.get("name"));
                     doc.setDescription((String) row.get("description"));
                     doc.setStatus(row.get("status") != null ? Integer.valueOf(row.get("status").toString()) : 1);
@@ -109,9 +110,10 @@ public class SearchService {
             } else {
                 ProductDoc doc = new ProductDoc();
                 doc.setSpuId(Long.valueOf(spuId));
+                doc.setTenantId(product.get("tenantId") == null ? msg.getTenantId() : Long.valueOf(product.get("tenantId").toString()));
                 doc.setName((String) product.get("name"));
                 doc.setDescription((String) product.get("description"));
-                doc.setStatus(1);
+                doc.setStatus(product.get("status") == null ? 1 : Integer.valueOf(product.get("status").toString()));
                 doc.setSalesCount(product.get("salesCount") != null ? ((Number) product.get("salesCount")).intValue() : 0);
                 esClient.index(i -> i.index("campus_product_spu").id(spuId).document(doc));
                 log.info("ES索引商品: spuId={}, name={}", spuId, doc.getName());
