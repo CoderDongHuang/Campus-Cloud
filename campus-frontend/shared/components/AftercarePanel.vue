@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import http from '../utils/request'
+import { formatDateTime } from '../utils/date'
 
 const props = defineProps<{ orderNo?: string; completed?: boolean }>()
 const role = localStorage.getItem('userType') || 'STUDENT'
@@ -67,7 +68,7 @@ onMounted(load)
     <article v-if="selected">
       <h4>{{ selected.case.orderNo }} · {{ names[selected.case.status] }}</h4>
       <p>{{ selected.case.reason }}</p>
-      <ol><li v-for="entry in selected.logs" :key="entry.id">{{ entry.createTime }} · {{ names[entry.status] }} · {{ entry.remark }}</li></ol>
+      <ol><li v-for="entry in selected.logs" :key="entry.id">{{ formatDateTime(entry.createTime) }} · {{ names[entry.status] }} · {{ entry.remark }}</li></ol>
       <label>处理说明<textarea v-model="remark" maxlength="500" /></label>
       <template v-if="role === 'ADMIN' && ['OPEN', 'APPEALED'].includes(selected.case.status)">
         <label>处理师傅编号<input v-model="workerId" inputmode="numeric" /></label>

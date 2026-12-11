@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
+import { formatDateTime } from '@shared/utils/date'
 import { useRouter } from 'vue-router'
 const router = useRouter()
 const contactDetail = ref<any>(null)
 const showContact = ref(false)
+const submittedRequest = ref<any>(null)
+const records = ref<HTMLElement>()
+async function viewRecords() {
+  showContact.value = false
+  await nextTick()
+  records.value?.scrollIntoView({behavior:'smooth',block:'start'})
+}
 async function contacts(id:string) {
   try { contactDetail.value = (await http.get('/order/maintenance/' + id)).data.data; showContact.value = true }
   catch (error:any) { showFailToast(error.message || '联系人加载失败') }
@@ -125,13 +133,15 @@ async function createRequest() {
   if (!contactName.value.trim() || !/^1[3-9]\d{9}$/.test(contactPhone.value)) return showFailToast('请填写联系人姓名和有效手机号')
   busy.value = true
   try {
-    await http.post('/api/v1/order/maintenance', {
+    const response = await http.post('/api/v1/order/maintenance', {
       requestId: crypto.randomUUID(), spaceId: selectedSpace.value, assetId: selectedAsset.value,
       title: title.value.trim(), description: description.value.trim(), priority: priority.value,
       contactName:contactName.value.trim(), contactPhone:contactPhone.value,
     })
+    submittedRequest.value = response.data.data
     showSuccessToast('报修已提交')
     title.value = ''; description.value = ''; await load()
+    await contacts(String(submittedRequest.value.id))
   } catch (error: any) { showFailToast(error.message || '提交失败') }
   finally { busy.value = false }
 }
@@ -256,6 +266,7 @@ onMounted(load)
 <template>
   <div class="maintenance-page">
     <van-nav-bar :title="isWorker ? '维修工单' : '校园报修'" left-arrow @click-left="$router.back()" />
+    <section v-if="submittedRequest" class="submitted-result" role="status"><strong>报修已提交</strong><p>{{ submittedRequest.requestNo }} · {{ statusText[submittedRequest.status] || submittedRequest.status }}</p><p>{{ submittedRequest.status === 'PENDING_QUOTE' ? '等待学校核定费用，报价后可在报修记录中继续支付。' : '等待学校安排师傅，派单后可查看联系方式并发起聊天。' }}</p><van-button size="small" @click="viewRecords">查看报修记录</van-button></section>
     <van-form v-if="!isWorker" class="form-card">
       <van-cell-group inset>
         <van-field v-model="selectedSpace" label="报修地点" is-link readonly placeholder="选择空间">
@@ -307,7 +318,7 @@ onMounted(load)
       <van-cell title="排班与请假状态" />
       <van-cell v-for="schedule in workerScheduling.schedules" :key="schedule.id" :title="`${weekdays[schedule.dayOfWeek - 1]?.label} ${schedule.startTime.slice(0, 5)}–${schedule.endTime.slice(0, 5)}`" :label="`${schedule.validFrom} 至 ${schedule.validUntil}`" />
       <van-cell v-for="skill in workerScheduling.skills" :key="skill.id" :title="skill.skillCode" :label="`技能状态：${skill.status}`" />
-      <van-cell v-for="leave in workerScheduling.leaves" :key="leave.id" :title="leave.reason" :label="`${leave.startsAt} 至 ${leave.endsAt} · ${leave.status}`" />
+      <van-cell v-for="leave in workerScheduling.leaves" :key="leave.id" :title="leave.reason" :label="`${formatDateTime(leave.startsAt)} 至 ${formatDateTime(leave.endsAt)} · ${leave.status}`" />
       <van-field v-model="checkinNote" label="签到说明" /><div class="upload-row"><span>到场照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('checkinPhoto', item)" /></div>
       <van-field v-model="resultText" label="维修结果" /><div class="upload-row"><span>维修前照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('beforePhotos', item)" /></div>
       <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
@@ -317,7 +328,7 @@ onMounted(load)
       <van-field v-model="materialNote" label="材料说明" maxlength="500" placeholder="可选" />
     </div>
 
-    <van-cell title="报修记录" class="section-title" />
+    <div ref="records"><van-cell title="报修记录" class="section-title" /></div>
     <van-cell v-for="request in requests" :key="request.id" :title="request.title" :label="`${request.requestNo} · ${statusText[request.status] || request.status} · ${request.slaState}`">
       <template #value>
         <div class="actions">
@@ -340,11 +351,15 @@ onMounted(load)
     <van-empty v-if="!requests.length" description="暂无报修记录" />
     <van-popup v-model:show="showContact" position="bottom" round closeable>
       <van-cell-group v-if="contactDetail" title="报修联系人" style="padding:25px 0">
+        <van-cell title="报修单号" :value="contactDetail.request.requestNo" />
+        <van-cell title="当前进度" :value="statusText[contactDetail.request.status] || contactDetail.request.status" />
+        <van-cell v-if="!contactDetail.request.workerId" title="下一步" :label="contactDetail.request.status === 'PENDING_QUOTE' ? '等待学校报价，报价后请在报修记录中继续支付。' : '等待学校派单，派单后可在这里联系师傅。'" />
         <van-cell title="学生" :value="contactDetail.request.contactName || contactDetail.studentContact?.nickname" />
         <van-cell v-if="contactDetail.request.contactPhone || contactDetail.studentContact?.phone" title="学生电话"><template #value><a :href="'tel:' + (contactDetail.request.contactPhone || contactDetail.studentContact?.phone)">{{ contactDetail.request.contactPhone || contactDetail.studentContact?.phone }}</a></template></van-cell>
         <van-cell title="师傅" :value="contactDetail.workerContact?.nickname || '等待派单'" />
         <van-cell v-if="contactDetail.workerContact?.phone" title="师傅电话"><template #value><a :href="'tel:' + contactDetail.workerContact.phone">{{ contactDetail.workerContact.phone }}</a></template></van-cell>
         <van-cell v-if="contactDetail.request.workerId" :title="isWorker ? '联系学生' : '联系师傅'" is-link @click="chat" />
+        <van-cell title="查看报修记录" is-link @click="viewRecords" />
       </van-cell-group>
     </van-popup>
     <p class="note">自费报修需后台报价。当前仅演示模拟支付，不会产生真实扣款。</p>
@@ -352,5 +367,6 @@ onMounted(load)
 </template>
 
 <style scoped>
+.submitted-result{margin:16px;padding:18px;border-radius:12px;background:#e4f2ed;color:#215d50}.submitted-result p{font-size:13px;margin:10px 0;line-height:1.7}
 .maintenance-page{min-height:100vh;background:#f7f8fa;padding-bottom:28px}.form-card{padding:12px 0}.submit{width:calc(100% - 32px);margin:14px auto}.worker-evidence{padding:8px 0;background:#fff}.upload-row{display:flex;align-items:center;gap:16px;padding:10px 16px;color:#323233;font-size:14px}.section-title{margin-top:14px;font-weight:600}.actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}.note{margin:16px;color:#7a7f87;font-size:12px;text-align:center}.weekday-options,.area-options{width:100%;max-height:180px;overflow:auto}.area-options :deep(.van-checkbox){margin:8px 0}select{width:100%;border:0;background:transparent;color:#323233;padding:4px}
 </style>

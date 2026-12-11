@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showFailToast } from 'vant'
 import http from '@shared/utils/request'
+import { formatDateTime } from '@shared/utils/date'
 const router = useRouter()
 function dateText(date:Date) { return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-') }
 const today = dateText(new Date())
@@ -74,7 +75,7 @@ watch([range,direction],() => load(),{immediate:true})
       <h3 v-if="index === 0 || day(entries[index-1].occurredAt) !== day(entry.occurredAt)">{{ day(entry.occurredAt) }}</h3>
       <button class="entry" @click="router.push('/student/orders/' + entry.orderNo)">
         <span class="entry-icon"><van-icon :name="entry.direction === 'REFUND' ? 'replay' : 'balance-pay'" size="22" /></span>
-        <span class="entry-info"><strong>{{ entry.title }}</strong><small>{{ entry.orderNo }}</small><time>{{ String(entry.occurredAt).replace('T',' ').slice(0,19) }}</time></span><b :class="{refund:entry.direction === 'REFUND'}">{{ entry.direction === 'REFUND' ? '+' : '−' }}{{ money(entry.amount) }}</b>
+        <span class="entry-info"><strong>{{ entry.title }}</strong><small>{{ entry.orderNo }}</small><time>{{ formatDateTime(entry.occurredAt) }}</time></span><b :class="{refund:entry.direction === 'REFUND'}">{{ entry.direction === 'REFUND' ? '+' : '−' }}{{ money(entry.amount) }}</b>
       </button>
     </template>
     <van-empty v-if="!loading && !entries.length && !error" description="所选期间暂无账单" />
