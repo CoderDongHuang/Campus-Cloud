@@ -8,6 +8,15 @@ const route = useRoute()
 const router = useRouter()
 const order = ref<any>({})
 const logs = ref<any[]>([])
+const snapshot = ref<any>({})
+const studentContact = ref<any>({})
+const workerContact = ref<any>({})
+async function contact() {
+  try {
+    await http.post('/im/sessions/' + order.value.orderNo)
+    await router.push((worker ? '/worker/im/' : '/student/im/') + order.value.orderNo)
+  } catch (error:any) { showFailToast(error.message || '暂时无法建立会话') }
+}
 const review = ref<any>(null)
 const rating = ref(5)
 const content = ref('')
@@ -24,6 +33,9 @@ async function load() {
   const response = await http.get(`/order/orders/${route.params.orderNo}`)
   order.value = response.data.data.order
   logs.value = response.data.data.logs || []
+  snapshot.value = response.data.data.snapshot || {}
+  studentContact.value = response.data.data.studentContact || {}
+  workerContact.value = response.data.data.workerContact || {}
   if (order.value.status === 'COMPLETED') {
     const result = await http.get(`/review/reviews/${order.value.orderId}`)
     review.value = result.data.data
@@ -84,13 +96,21 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <van-cell title="原价" :value="`¥${order.originalAmount ?? 0}`" /><van-cell title="优惠" :value="`¥${order.discountAmount ?? 0}`" />
       <van-cell title="实付金额" :value="`¥${order.actualAmount ?? 0}`" /><van-cell title="预约时间" :value="order.appointmentTime" />
     </van-cell-group>
+    <van-cell-group inset title="服务与联系人">
+      <van-cell title="服务" :value="snapshot.service?.name" :label="snapshot.sku?.name" />
+      <van-cell title="服务地点" :value="[snapshot.address?.campusName,snapshot.address?.buildingName,snapshot.address?.roomNumber].filter(Boolean).join(' ')" />
+      <van-cell title="学生联系人" :value="snapshot.address?.contactName || studentContact.nickname" />
+      <van-cell title="学生电话"><template #value><a :href="'tel:' + (snapshot.address?.contactPhone || studentContact.phone)">{{ snapshot.address?.contactPhone || studentContact.phone }}</a></template></van-cell>
+      <van-cell title="服务师傅" :value="order.workerId ? workerContact.nickname || '师傅信息同步中' : '支付后等待接单或派单'" />
+      <van-cell v-if="workerContact.phone" title="师傅电话"><template #value><a :href="'tel:' + workerContact.phone">{{ workerContact.phone }}</a></template></van-cell>
+    </van-cell-group>
     <div class="actions">
       <van-button v-if="!worker && order.status === 'PENDING_PAY'" type="primary" :loading="busy" @click="action('pay')">支付</van-button>
       <van-button v-if="!worker && order.status === 'PENDING_PAY'" :disabled="busy" @click="action('cancel')">取消订单</van-button>
       <van-button v-if="!worker && ['PENDING_ACCEPT','IN_PROGRESS','WAIT_CONFIRM'].includes(order.status)" :disabled="busy" @click="action('refund')">申请退款</van-button>
       <van-button v-if="!worker && order.status === 'WAIT_CONFIRM'" type="success" :loading="busy" @click="action('confirm')">验收通过</van-button>
       <van-button v-if="worker && order.status === 'IN_PROGRESS'" type="primary" :loading="busy" @click="action('complete')">提交完工</van-button>
-      <van-button v-if="order.workerId" @click="router.push(`/student/im/${order.orderNo}`)">订单沟通</van-button>
+      <van-button v-if="order.workerId" @click="contact">{{ worker ? '联系学生' : '联系师傅' }}</van-button>
     </div>
     <van-cell-group v-if="worker && order.status === 'IN_PROGRESS'" inset><van-field v-model="declineReason" label="退回原因" maxlength="400" /><van-button block @click="decline">退回工单池</van-button></van-cell-group>
     <van-cell-group v-if="!worker && order.status === 'COMPLETED'" inset title="服务评价">

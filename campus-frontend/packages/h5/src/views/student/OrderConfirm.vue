@@ -1,104 +1,100 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
-
-interface Sku {
-  id: string
-  name: string
-  price: number
-  stock: number
-  duration?: number
-}
-
+interface Sku { id:string; name:string; price:number; stock:number; duration?:number }
 const route = useRoute()
 const router = useRouter()
 const spuId = String(route.query.spuId || '')
+const draftKey = 'order-draft-' + spuId
+let draft:any = {}
+try { draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}') } catch {}
 const serviceName = ref('')
 const skus = ref<Sku[]>([])
-const selectedSkuId = ref<string | undefined>()
-const addressId = ref<string | undefined>()
-const appointmentTime = ref('')
+const selectedSkuId = ref<string>(draft.skuId || '')
+const addressId = ref<string>(draft.addressId || '')
+const appointmentTime = ref(draft.appointmentTime || '')
 const addresses = ref<any[]>([])
 const coupons = ref<any[]>([])
-const couponId = ref('')
+const couponId = ref(draft.couponId || '')
 const submitting = ref(false)
-const selectedSku = computed(() => skus.value.find((sku) => sku.id === selectedSkuId.value))
-
-onMounted(async () => {
-  if (!/^\d+$/.test(spuId)) {
-    showFailToast('服务信息无效')
-    router.back()
-    return
-  }
+const loading = ref(true)
+const loadError = ref('')
+const selectedSku = computed(() => skus.value.find(sku => String(sku.id) === selectedSkuId.value))
+const selectedAddress = computed(() => addresses.value.find(address => String(address.id) === addressId.value))
+const eligibleCoupons = computed(() => coupons.value.filter(coupon => Number(coupon.useThreshold || 0) <= Number(selectedSku.value?.price || 0) && new Date(coupon.expireTime) > new Date()))
+function localTime(date:Date) { return new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16) }
+const minTime = computed(() => localTime(new Date(Date.now()+60000)))
+const maxTime = computed(() => localTime(new Date(Date.now()+30*86400000)))
+watch([selectedSkuId,addressId,appointmentTime,couponId], () => sessionStorage.setItem(draftKey, JSON.stringify({ skuId:selectedSkuId.value,addressId:addressId.value,appointmentTime:appointmentTime.value,couponId:couponId.value })))
+async function load() {
+  loading.value = true
+  loadError.value = ''
   try {
-    const { data } = await http.get(`/product/spu/${spuId}`)
-    serviceName.value = data.data?.spu?.name ?? ''
-    skus.value = (data.data?.skus ?? []).filter((sku: Sku) => sku.stock > 0)
-    selectedSkuId.value = skus.value[0]?.id
-    const [addressResponse, couponResponse] = await Promise.all([http.get('/user/address/list'), http.get('/coupon/my', { params: { status: 'UNUSED' } })])
-    addresses.value = addressResponse.data.data || []
-    coupons.value = couponResponse.data.data || []
-    addressId.value = (addresses.value.find((address) => address.isDefault === 1) || addresses.value[0])?.id
-  } catch {
-    showFailToast('服务信息加载失败')
-  }
-})
-
+    const product = (await http.get('/product/spu/' + spuId)).data.data
+    if (!product?.spu || product.spu.status !== 1) throw new Error('该服务已下架，请重新选择')
+    serviceName.value = product.spu.name
+    skus.value = (product.skus || []).filter((sku:Sku) => sku.stock > 0)
+    if (!selectedSku.value) selectedSkuId.value = String(skus.value[0]?.id || '')
+    addresses.value = (await http.get('/user/address/list')).data.data || []
+    if (!selectedAddress.value) addressId.value = String((addresses.value.find(item => item.isDefault === 1) || addresses.value[0])?.id || '')
+    try { coupons.value = (await http.get('/coupon/my', { params:{status:'UNUSED'} })).data.data || [] }
+    catch (error:any) { showFailToast(error.message || '优惠券加载失败，可不使用优惠券下单') }
+  } catch (error:any) { loadError.value = error.message || '订单信息加载失败' }
+  finally { loading.value = false }
+}
 async function submit() {
-  if (!selectedSku.value || !addressId.value || !appointmentTime.value || submitting.value) {
-    showFailToast('请选择服务规格、地址和预约时间')
-    return
-  }
+  if (submitting.value) return
+  if (!selectedSku.value || !selectedAddress.value) return showFailToast('请选择服务规格和服务地址')
+  const appointment = new Date(appointmentTime.value)
+  if (!appointmentTime.value || !Number.isFinite(appointment.getTime()) || appointment <= new Date() || appointment.getTime() > Date.now()+30*86400000)
+    return showFailToast('请选择未来 30 天内的预约时间')
   submitting.value = true
   try {
-    await http.post('/order/orders', {
-      spuId,
-      skuId: selectedSku.value.id,
-      addressId: addressId.value,
-      appointmentTime: appointmentTime.value.length === 16 ? appointmentTime.value + ":00" : appointmentTime.value,
-      couponId: couponId.value || undefined,
+    const response = await http.post('/order/orders', {
+      spuId,skuId:selectedSku.value.id,addressId:addressId.value,
+      appointmentTime:appointmentTime.value.length === 16 ? appointmentTime.value + ':00' : appointmentTime.value,
+      couponId:couponId.value || undefined,
     })
-    showSuccessToast('订单已创建')
-    await router.push('/student/orders')
-  } catch {
-    showFailToast('下单失败，请稍后重试')
-  } finally {
-    submitting.value = false
-  }
+    sessionStorage.removeItem(draftKey)
+    showSuccessToast('订单已创建，请完成支付')
+    await router.replace('/student/orders/' + response.data.data.orderNo)
+  } catch (error:any) { showFailToast(error.message || '下单失败，请重试') }
+  finally { submitting.value = false }
 }
+onMounted(load)
 </script>
-
 <template>
   <div class="page">
     <van-nav-bar title="确认订单" left-arrow @click-left="router.back()" />
-    <van-cell-group inset title="服务规格">
-      <van-radio-group v-model="selectedSkuId" :disabled="skus.length === 0">
-        <van-cell v-for="sku in skus" :key="sku.id" :title="sku.name || serviceName"
-          :label="sku.duration ? `${sku.duration} 分钟` : undefined" clickable
-          @click="selectedSkuId = sku.id">
-          <template #right-icon>
-            <van-radio :name="sku.id" />
-          </template>
-          <template #value>¥{{ Number(sku.price).toFixed(2) }}</template>
-        </van-cell>
-      </van-radio-group>
-    </van-cell-group>
-    <van-cell-group inset title="上门信息">
-      <van-field label="服务地址"><template #input><select v-model="addressId"><option v-for="address in addresses" :key="address.id" :value="address.id">{{ address.contactName }} {{ address.campusName }} {{ address.buildingName }} {{ address.roomNumber }}</option></select></template></van-field>
-      <van-cell title="管理地址簿" is-link @click="router.push('/student/addresses')" />
-      <van-field label="优惠券"><template #input><select v-model="couponId"><option value="">不使用</option><option v-for="coupon in coupons" :key="coupon.id" :value="coupon.id">优惠值 {{ coupon.discountValue }}，满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
-      <van-field v-model="appointmentTime" type="datetime-local" label="预约时间" />
-    </van-cell-group>
-    <div class="price-row"><span>服务原价</span><b>¥{{ Number(selectedSku?.price ?? 0).toFixed(2) }}</b></div>
-    <div class="submit"><van-button round block type="danger" :loading="submitting" @click="submit">提交订单</van-button></div>
+    <van-loading v-if="loading" class="loading" />
+    <van-empty v-else-if="loadError" :description="loadError"><van-button @click="load">重新加载</van-button></van-empty>
+    <template v-else>
+      <van-cell-group inset :title="serviceName">
+        <van-radio-group v-model="selectedSkuId">
+          <van-cell v-for="sku in skus" :key="sku.id" :title="sku.name" :label="sku.duration ? sku.duration + ' 分钟' : undefined" clickable @click="selectedSkuId=String(sku.id)">
+            <template #value>¥{{ Number(sku.price).toFixed(2) }}</template><template #right-icon><van-radio :name="String(sku.id)" /></template>
+          </van-cell>
+        </van-radio-group>
+        <van-empty v-if="!skus.length" description="暂无可预约规格" />
+      </van-cell-group>
+      <van-cell-group inset title="上门信息">
+        <van-field label="服务地址"><template #input><select v-model="addressId" aria-label="服务地址"><option value="" disabled>请选择服务地址</option><option v-for="address in addresses" :key="address.id" :value="String(address.id)">{{ [address.campusName,address.buildingName,address.roomNumber].join(' ') }}</option></select></template></van-field>
+        <van-cell v-if="selectedAddress" title="学生联系人" :value="selectedAddress.contactName + ' ' + selectedAddress.contactPhone" />
+        <van-cell :title="addresses.length ? '新增或修改地址' : '请先添加服务地址'" is-link @click="router.push('/student/addresses')" />
+        <van-field label="预约时间"><template #input><input v-model="appointmentTime" type="datetime-local" aria-label="预约时间" :min="minTime" :max="maxTime" /></template></van-field>
+        <van-cell title="预约说明" label="可预约未来 30 天。支付后等待师傅接单，接单后可在订单详情查看联系方式并自主发起聊天。" />
+        <van-field label="优惠券"><template #input><select v-model="couponId" aria-label="优惠券"><option value="">不使用优惠券</option><option v-for="coupon in eligibleCoupons" :key="coupon.id" :value="String(coupon.id)">优惠值 {{ coupon.discountValue }} · 满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
+      </van-cell-group>
+      <div class="price-row"><span>服务原价</span><b>¥{{ Number(selectedSku?.price || 0).toFixed(2) }}</b></div>
+      <p v-if="couponId" class="hint">优惠和应付金额以创建后的订单为准。</p>
+      <div class="submit"><van-button round block type="primary" :disabled="!selectedSku || !selectedAddress" :loading="submitting" @click="submit">提交订单并去支付</van-button></div>
+    </template>
   </div>
 </template>
-
 <style scoped>
-.page { padding-bottom: 24px; }
-.price-row { display: flex; justify-content: space-between; padding: 20px 16px; font-size: 18px; }
-.price-row b { color: #ee0a24; font-size: 22px; }
-.submit { padding: 0 16px; }
+.page { padding-bottom:24px; max-width:760px; margin:auto; }
+.price-row { display:flex; justify-content:space-between; padding:24px 18px; font-size:17px; } .price-row b { color:#117e78; font-size:24px; }
+.submit { padding:0 16px; } input { width:100%; min-width:0; border:0; background:none; color:inherit; } .hint { font-size:12px; padding:0 18px; color:#74838b; } .loading { padding:40px; text-align:center; }
 </style>

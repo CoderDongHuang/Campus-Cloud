@@ -12,7 +12,9 @@ import java.util.Date;
 @Document(collection = "im_message")
 @CompoundIndexes({
     @CompoundIndex(name = "idx_session_time", def = "{'sessionId': 1, 'createdAt': -1}"),
-    @CompoundIndex(name = "idx_sender_time", def = "{'senderId': 1, 'createdAt': -1}")
+    @CompoundIndex(name = "idx_sender_time", def = "{'senderId': 1, 'createdAt': -1}"),
+    @CompoundIndex(name = "idx_tenant_session_history", def = "{'tenantId':1,'sessionId':1,'createdAt':-1,'_id':-1}"),
+    @CompoundIndex(name = "idx_tenant_unread", def = "{'tenantId':1,'receiverId':1,'readAt':1}")
 })
 public class ImMessage {
     @Id
@@ -25,5 +27,7 @@ public class ImMessage {
     private String senderType;
     private String msgType;
     private String content;
+    private String relatedSession;
+    private String systemChannel;
     private Date createdAt;
 }

@@ -181,9 +181,6 @@ public class OrderService {
         mqSender.sendDelay(MqConstants.ORDER_DELAY_EXCHANGE, "order.delay.close",
                 MqMessage.of("order.delay", orderNo), 900000);
 
-        // 通知IM：自动创建订单会话
-        mqSender.send(MqConstants.IM_EXCHANGE, MqConstants.IM_SYSTEM_KEY,
-                MqMessage.of("order.created", orderNo + ":" + userId + ":订单创建成功:您的订单已创建，等待师傅接单"));
         log.info("订单创建成功: orderNo={}, userId={}", orderNo, userId);
         return order;
     }
@@ -422,6 +419,9 @@ public class OrderService {
         log.setRemark(remark);
         log.setCreateTime(java.time.LocalDateTime.now());
         logMapper.insert(log);
+        mqSender.send(MqConstants.IM_EXCHANGE, MqConstants.IM_SYSTEM_KEY,
+                MqMessage.of("order.progress", order.getOrderNo() + ":" + order.getUserId() + ":订单进度:"
+                        + remark + (fromStatus == null ? "，请在 15 分钟内支付" : "")));
     }
 
     /** 精准更新状态（避开分片键，避免 ShardingSphere 拒绝） */
@@ -460,6 +460,12 @@ public class OrderService {
         OrderSnapshot snapshot = getSnapshot(orderNo);
         Map<String, Object> result = new HashMap<>();
         result.put("order", order);
+        var studentContact = userOrderClient.contact(order.getUserId());
+        result.put("studentContact", studentContact == null ? null : studentContact.getData());
+        if (order.getWorkerId() != null) {
+            var workerContact = userOrderClient.contact(order.getWorkerId());
+            result.put("workerContact", workerContact == null ? null : workerContact.getData());
+        }
         result.put("snapshot", snapshot != null ? JSONUtil.parseObj(snapshot.getSnapshotData()) : null);
         result.put("logs", logMapper.selectList(new LambdaQueryWrapper<OrderLog>()
                 .eq(OrderLog::getOrderNo, orderNo).orderByAsc(OrderLog::getCreateTime)));

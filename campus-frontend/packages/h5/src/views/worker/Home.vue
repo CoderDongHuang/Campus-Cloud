@@ -10,6 +10,7 @@ async function complete(orderNo: string) { await axios.put(`/api/v1/order/worker
 </script>
 <template>
   <div class="page">
+    <van-cell title="消息与学生联系" is-link to="/worker/messages" />
     <div class="wallet-card">
       <div class="w-today">累计收入</div><div class="w-amount">¥{{wallet.totalEarned || 0}}</div>
       <div class="w-row"><span>待结算 ¥{{wallet.pendingAmount || 0}}</span><span>可提现 ¥{{wallet.availableAmount || 0}}</span></div>

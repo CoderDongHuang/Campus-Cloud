@@ -29,6 +29,7 @@ public class CouponService {
     private final CouponTemplateMapper templateMapper;
     private final UserCouponMapper userCouponMapper;
     private final StringRedisTemplate redisTemplate;
+    private final com.sharecampus.common.mq.MqSender mqSender;
 
     // ===== 券模板管理 =====
 
@@ -99,6 +100,9 @@ public class CouponService {
         coupon.setUseThreshold(template.getUseThreshold());
         coupon.setExpireTime(LocalDateTime.now().plusDays(template.getValidDays()));
         userCouponMapper.insert(coupon);
+        mqSender.send(com.sharecampus.common.mq.MqConstants.IM_EXCHANGE, com.sharecampus.common.mq.MqConstants.IM_SYSTEM_KEY,
+                MqMessage.of("coupon.received", "coupon-" + coupon.getId() + ":" + userId + ":优惠券到账:"
+                        + template.getName() + "，有效期至 " + coupon.getExpireTime().toLocalDate()));
     }
 
     // ===== 批量发券（分布式锁防重） =====

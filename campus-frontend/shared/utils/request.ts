@@ -12,7 +12,7 @@ function clearSession() {
 
 async function retryUnauthorized(error: AxiosError) {
   const config = error.config as RetryConfig | undefined
-  if (!config || config._retry || config.url?.startsWith('/auth/')) throw error
+  if (!config || config._retry || /^\/auth\/(login(?:\/sms)?|register|refresh|sms\/send|logout)$/.test(config.url || '')) throw error
   config._retry = true
   if (!refreshing) {
     refreshing = (async () => {
@@ -56,6 +56,10 @@ http.interceptors.response.use(
     }
     return response
   },
-  (error: AxiosError) => error.response?.status === 401 ? retryUnauthorized(error) : Promise.reject(error),
+  (error: AxiosError) => {
+    const body = error.response?.data as { message?: string } | undefined
+    if (body?.message) error.message = body.message
+    return error.response?.status === 401 ? retryUnauthorized(error) : Promise.reject(error)
+  },
 )
 export default http

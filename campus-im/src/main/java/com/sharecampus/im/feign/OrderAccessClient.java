@@ -5,6 +5,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Map;
 @FeignClient(name = "campus-order")
 public interface OrderAccessClient {
+    @GetMapping("/api/v1/order/maintenance/{id}")
+    Result<Map<String, Object>> maintenance(@PathVariable("id") Long id);
     @GetMapping("/api/v1/order/orders/{orderNo}")
     Result<Map<String, Object>> detail(@PathVariable("orderNo") String orderNo);
     @GetMapping("/api/v1/order/internal/review/{orderId}")

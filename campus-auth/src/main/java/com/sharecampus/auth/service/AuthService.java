@@ -188,7 +188,7 @@ public class AuthService {
         identity.setUserType(user.getUserType());
         try {
             UserContext.set(identity);
-            userMapper.updateById(user);
+            userMapper.touchLogin(user.getId(), user.getLastLoginTime());
         } finally {
             if (previous == null) UserContext.clear();
             else UserContext.set(previous);

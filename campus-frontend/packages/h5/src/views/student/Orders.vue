@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import BillingPanel from './BillingPanel.vue'
 import { showFailToast } from 'vant'
 import http from '@shared/utils/request'
 const router = useRouter()
+const view = ref(useRoute().query.view === 'bills' ? 'bills' : 'orders')
 const orders = ref<any[]>([])
 const status = ref('')
 const page = ref(1)
@@ -28,10 +30,14 @@ onMounted(() => load(true))
 <template>
   <div class="page">
     <van-nav-bar title="我的订单" left-arrow @click-left="router.push('/student')" />
+    <van-tabs v-model:active="view" color="#117e78"><van-tab title="服务订单" name="orders" /><van-tab title="收支账单" name="bills" /></van-tabs>
+    <BillingPanel v-if="view === 'bills'" />
+    <template v-else>
     <van-field label="订单状态"><template #input><select v-model="status" @change="load(true)"><option value="">全部状态</option><option v-for="(text, value) in statusMap" :key="value" :value="value">{{ text }}</option></select></template></van-field>
     <van-cell v-for="order in orders" :key="order.orderNo" :title="order.orderNo" :label="`${statusMap[order.status] || order.status} · ${order.createTime}`" :value="`¥${order.actualAmount}`" is-link @click="router.push(`/student/orders/${order.orderNo}`)" />
     <van-empty v-if="!loading && !orders.length" description="暂无订单" />
     <van-button v-if="!finished" block :loading="loading" @click="load()">加载更多</van-button>
+    </template>
   </div>
 </template>
 <style scoped>.page { padding-bottom: 64px; }</style>

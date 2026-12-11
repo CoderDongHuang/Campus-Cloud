@@ -22,7 +22,8 @@ import static org.mockito.Mockito.*;
 class ImServiceTest {
     private final MongoTemplate mongo = mock(MongoTemplate.class);
     private final OrderAccessClient orders = mock(OrderAccessClient.class);
-    private final ImService service = new ImService(mongo, mock(StringRedisTemplate.class), orders);
+    private final com.sharecampus.im.feign.ContactClient contacts = mock(com.sharecampus.im.feign.ContactClient.class);
+    private final ImService service = new ImService(mongo, mock(StringRedisTemplate.class), orders, contacts);
 
     @BeforeEach void identity() {
         UserContext context = new UserContext();
@@ -30,6 +31,7 @@ class ImServiceTest {
         context.setUserId(7L);
         context.setUserType("STUDENT");
         UserContext.set(context);
+        when(contacts.contact(7L)).thenReturn(Result.success(Map.of("userType","STUDENT","nickname","测试学生")));
     }
     @AfterEach void clear() { UserContext.clear(); }
     private void order() {
@@ -80,5 +82,35 @@ class ImServiceTest {
         verify(mongo).updateMulti(query.capture(), any(Update.class), eq(ImMessage.class));
         assertEquals(7L, query.getValue().getQueryObject().get("receiverId"));
         assertEquals(3L, query.getValue().getQueryObject().get("tenantId"));
+    }
+
+    @Test void supportReceiverIsSchoolQueueAndReadOnlyAssistantsRejectSending() {
+        ImMessage input = new ImMessage();
+        input.setId("support-uuid"); input.setContent("咨询"); input.setSessionId("support-7");
+        service.saveMessage(input);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).findAndModify(any(Query.class), update.capture(), any(FindAndModifyOptions.class), eq(ImMessage.class));
+        var fields = (org.bson.Document) update.getValue().getUpdateObject().get("$setOnInsert");
+        assertEquals(0L, fields.get("receiverId"));
+        input.setSessionId("orders-7");
+        assertThrows(BizException.class, () -> service.saveMessage(input));
+        assertThrows(BizException.class, () -> service.getMessages("school-8",1,20));
+    }
+
+    @Test void adminRequiresExistingSameTenantConversation() {
+        UserContext.get().setUserType("ADMIN");
+        UserContext.get().setUserId(10L);
+        assertThrows(BizException.class, () -> service.getMessages("support-7",1,20));
+        var conversation = new com.sharecampus.im.entity.ImConversation();
+        conversation.setTenantId(3L); conversation.setStudentId(7L);
+        when(mongo.findById("3:support-7",com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
+        ImMessage input = new ImMessage();
+        input.setId("reply-uuid"); input.setContent("本校回复"); input.setSessionId("support-7");
+        service.saveMessage(input);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo).findAndModify(any(Query.class),update.capture(),any(FindAndModifyOptions.class),eq(ImMessage.class));
+        var fields = (org.bson.Document)update.getValue().getUpdateObject().get("$setOnInsert");
+        assertEquals(7L,fields.get("receiverId"));
+        assertEquals(10L,fields.get("senderId"));
     }
 }

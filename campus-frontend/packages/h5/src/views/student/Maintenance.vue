@@ -2,6 +2,19 @@
 import { computed, onMounted, ref } from 'vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
+import { useRouter } from 'vue-router'
+const router = useRouter()
+const contactDetail = ref<any>(null)
+const showContact = ref(false)
+async function contacts(id:string) {
+  try { contactDetail.value = (await http.get('/order/maintenance/' + id)).data.data; showContact.value = true }
+  catch (error:any) { showFailToast(error.message || '联系人加载失败') }
+}
+async function chat() {
+  const session = 'maintenance-' + contactDetail.value.request.id
+  try { await http.post('/im/sessions/' + session); await router.push((isWorker.value ? '/worker/im/' : '/student/im/') + session) }
+  catch (error:any) { showFailToast(error.message || '建立会话失败') }
+}
 
 const role = localStorage.getItem('userType') || 'STUDENT'
 const isWorker = computed(() => role === 'WORKER')
@@ -40,6 +53,8 @@ const selectedAsset = ref<number>()
 const title = ref('')
 const description = ref('')
 const priority = ref('NORMAL')
+const contactName = ref('')
+const contactPhone = ref('')
 const busy = ref(false)
 const checkinNote = ref('到达报修地点')
 const checkinPhoto = ref('')
@@ -73,6 +88,11 @@ async function load() {
       }
     }
     if (inspectionRows) inspectionTasks.value = inspectionRows.data.data || []
+    if (!isWorker.value && !contactName.value) {
+      const profile = (await http.get('/auth/profile')).data.data
+      contactName.value = profile.nickname
+      contactPhone.value = profile.phone
+    }
   } catch (error: any) { showFailToast(error.message || '报修记录加载失败') }
 }
 
@@ -102,11 +122,13 @@ async function uploadEvidence(target: 'checkinPhoto' | 'beforePhotos' | 'afterPh
 
 async function createRequest() {
   if (!selectedSpace.value || !title.value.trim() || !description.value.trim()) return showFailToast('请填写地点、标题和问题描述')
+  if (!contactName.value.trim() || !/^1[3-9]\d{9}$/.test(contactPhone.value)) return showFailToast('请填写联系人姓名和有效手机号')
   busy.value = true
   try {
     await http.post('/api/v1/order/maintenance', {
       requestId: crypto.randomUUID(), spaceId: selectedSpace.value, assetId: selectedAsset.value,
       title: title.value.trim(), description: description.value.trim(), priority: priority.value,
+      contactName:contactName.value.trim(), contactPhone:contactPhone.value,
     })
     showSuccessToast('报修已提交')
     title.value = ''; description.value = ''; await load()
@@ -243,6 +265,8 @@ onMounted(load)
           <template #input><select v-model="selectedAsset"><option value="">未登记设备，提交后由学校核定费用</option><option v-for="asset in assets" :key="asset.id" :value="asset.id">{{ asset.name }}{{ asset.publicFacility ? '（公共设施，学校承担）' : '' }}</option></select></template>
         </van-field>
         <van-field v-model="title" label="故障标题" placeholder="例如：热水器无法加热" maxlength="120" />
+        <van-field v-model="contactName" label="联系人" maxlength="50" placeholder="填写方便联系的姓名" />
+        <van-field v-model="contactPhone" label="联系电话" type="tel" maxlength="11" />
         <van-field v-model="description" label="问题描述" type="textarea" rows="3" maxlength="1000" placeholder="请描述故障情况和方便上门的时间" />
         <van-field label="紧急程度"><template #input><select v-model="priority"><option value="LOW">低</option><option value="NORMAL">普通</option><option value="HIGH">高</option><option value="URGENT">紧急</option></select></template></van-field>
       </van-cell-group>
@@ -297,6 +321,7 @@ onMounted(load)
     <van-cell v-for="request in requests" :key="request.id" :title="request.title" :label="`${request.requestNo} · ${statusText[request.status] || request.status} · ${request.slaState}`">
       <template #value>
         <div class="actions">
+          <van-button size="small" @click="contacts(String(request.id))">联系人与详情</van-button>
           <van-button v-if="!isWorker && request.status === 'PENDING_PAYMENT'" size="small" type="primary" :disabled="busy" @click="simulatePayment(request.id)">模拟支付</van-button>
           <template v-if="isWorker">
             <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
@@ -313,6 +338,15 @@ onMounted(load)
       </template>
     </van-cell>
     <van-empty v-if="!requests.length" description="暂无报修记录" />
+    <van-popup v-model:show="showContact" position="bottom" round closeable>
+      <van-cell-group v-if="contactDetail" title="报修联系人" style="padding:25px 0">
+        <van-cell title="学生" :value="contactDetail.request.contactName || contactDetail.studentContact?.nickname" />
+        <van-cell v-if="contactDetail.request.contactPhone || contactDetail.studentContact?.phone" title="学生电话"><template #value><a :href="'tel:' + (contactDetail.request.contactPhone || contactDetail.studentContact?.phone)">{{ contactDetail.request.contactPhone || contactDetail.studentContact?.phone }}</a></template></van-cell>
+        <van-cell title="师傅" :value="contactDetail.workerContact?.nickname || '等待派单'" />
+        <van-cell v-if="contactDetail.workerContact?.phone" title="师傅电话"><template #value><a :href="'tel:' + contactDetail.workerContact.phone">{{ contactDetail.workerContact.phone }}</a></template></van-cell>
+        <van-cell v-if="contactDetail.request.workerId" :title="isWorker ? '联系学生' : '联系师傅'" is-link @click="chat" />
+      </van-cell-group>
+    </van-popup>
     <p class="note">自费报修需后台报价。当前仅演示模拟支付，不会产生真实扣款。</p>
   </div>
 </template>

@@ -57,6 +57,11 @@ public class ProductController {
     }
 
     // ===== 后台管理 =====
+    @PostMapping("/admin/categories")
+    public Result<ProductCategory> saveCategory(@RequestBody ProductCategory category) {
+        requireAdmin();
+        return Result.success(productService.saveCategory(category));
+    }
     @PostMapping("/admin/spu")
     public Result<Void> saveSpu(@RequestBody ProductSpu spu) {
         requireAdmin();

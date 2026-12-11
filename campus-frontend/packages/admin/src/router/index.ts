@@ -20,6 +20,7 @@ const router = createRouter({
       component: () => import('@/layouts/DefaultLayout.vue'),
       redirect: '/dashboard',
       children: [
+        { path:'messages', name:'Messages', component:() => import('@/views/messages.vue'), meta:{title:'消息工作台',icon:'ChatDotRound'} },
         {
           path: 'dashboard',
           name: 'Dashboard',
