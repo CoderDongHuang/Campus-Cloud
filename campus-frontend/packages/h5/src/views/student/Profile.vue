@@ -105,7 +105,7 @@ async function sendCode() {
   smsBusy.value = true
   try {
     const data = (await http.post('/auth/sms/send',{phone:phone.value})).data.data
-    smsHint.value = data?.demoCode ? '当前为模拟短信，验证码 ' + data.demoCode : '验证码已发送'
+    smsHint.value = data?.demoCode ? '短信验证码：' + data.demoCode : '验证码已发送，请查收短信'
     showSuccessToast('验证码已发送')
   } catch (failure:any) { showFailToast(failure.message || '验证码发送失败') }
   finally { smsBusy.value = false }

@@ -12,7 +12,7 @@ let draft:any = {}
 try { draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}') } catch {}
 const serviceName = ref('')
 const skus = ref<Sku[]>([])
-const selectedSkuId = ref<string>(draft.skuId || '')
+const selectedSkuId = ref<string>(String(route.query.skuId || draft.skuId || ''))
 const addressId = ref<string>(draft.addressId || '')
 const appointmentTime = ref(draft.appointmentTime || '')
 const addresses = ref<any[]>([])
@@ -90,11 +90,11 @@ onMounted(load)
     </section>
     <template v-else>
       <van-cell-group inset :title="serviceName">
-        <van-radio-group v-model="selectedSkuId">
-          <van-cell v-for="sku in skus" :key="sku.id" :title="sku.name" :label="sku.duration ? sku.duration + ' 分钟' : undefined" clickable @click="selectedSkuId=String(sku.id)">
-            <template #value>¥{{ Number(sku.price).toFixed(2) }}</template><template #right-icon><van-radio :name="String(sku.id)" /></template>
-          </van-cell>
-        </van-radio-group>
+        <button v-for="sku in skus" :key="sku.id" class="sku-option" :class="{selected:selectedSkuId === String(sku.id)}"
+          type="button" :aria-pressed="selectedSkuId === String(sku.id)" @click="selectedSkuId=String(sku.id)">
+          <span><strong>{{ sku.name }}</strong><small>{{ sku.duration ? '约 ' + sku.duration + ' 分钟' : '服务时长以实际情况为准' }} · 剩余 {{ sku.stock }} 份</small></span>
+          <b>¥{{ Number(sku.price).toFixed(2) }}</b><i aria-hidden="true">{{ selectedSkuId === String(sku.id) ? '✓' : '' }}</i>
+        </button>
         <van-empty v-if="!skus.length" description="暂无可预约规格" />
       </van-cell-group>
       <van-cell-group inset title="上门信息">
@@ -105,7 +105,7 @@ onMounted(load)
         <van-cell title="预约说明" label="可预约未来 30 天。支付后等待师傅接单，接单后可在订单详情查看联系方式并自主发起聊天。" />
         <van-field label="优惠券"><template #input><select v-model="couponId" aria-label="优惠券"><option value="">不使用优惠券</option><option v-for="coupon in eligibleCoupons" :key="coupon.id" :value="String(coupon.id)">优惠值 {{ coupon.discountValue }} · 满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
       </van-cell-group>
-      <div class="price-row"><span>服务原价</span><b>¥{{ Number(selectedSku?.price || 0).toFixed(2) }}</b></div>
+      <div class="price-row"><span>{{ selectedSku?.name || '请选择服务规格' }}</span><b>¥{{ Number(selectedSku?.price || 0).toFixed(2) }}</b></div>
       <p v-if="couponId" class="hint">优惠和应付金额以创建后的订单为准。</p>
       <p v-if="submitError" class="submit-error" role="alert">{{ submitError }}</p>
       <div class="submit"><van-button round block type="primary" :disabled="!selectedSku || !selectedAddress" :loading="submitting" @click="submit">提交订单并去支付</van-button></div>
@@ -114,7 +114,9 @@ onMounted(load)
 </template>
 <style scoped>
 .page { padding-bottom:24px; max-width:760px; margin:auto; }
-.price-row { display:flex; justify-content:space-between; padding:24px 18px; font-size:17px; } .price-row b { color:#117e78; font-size:24px; }
+.sku-option { width:100%;min-height:68px;padding:13px 14px;display:flex;align-items:center;gap:12px;text-align:left;color:#26393e;background:#fff;border:0;border-bottom:1px solid #edf1f1; }
+.sku-option>span { min-width:0;flex:1;display:flex;flex-direction:column;gap:6px; }.sku-option strong { font-size:14px; }.sku-option small { color:#829096;font-size:11px; }.sku-option>b { color:#117e78;font-size:15px;white-space:nowrap; }.sku-option>i { width:20px;height:20px;border:1px solid #c5d2d0;border-radius:50%;display:grid;place-items:center;font-size:12px;font-style:normal; }.sku-option.selected { background:#f0f8f5; }.sku-option.selected>i { background:#117e78;color:#fff;border-color:#117e78; }
+.price-row { display:flex; justify-content:space-between; gap:12px; padding:24px 18px; font-size:15px; } .price-row b { color:#117e78; font-size:24px;white-space:nowrap }
 .submit { padding:0 16px; } input { width:100%; min-width:0; border:0; background:none; color:inherit; } .hint { font-size:12px; padding:0 18px; color:#74838b; } .loading { padding:40px; text-align:center; }
 .submit-error { margin:0 16px 16px; padding:12px; border-radius:8px; color:#ad382b; background:#fff0ec; line-height:1.6; }
 .created-result { padding:32px 18px; display:grid; gap:20px; text-align:center; }

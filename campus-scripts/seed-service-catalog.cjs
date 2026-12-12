@@ -1,6 +1,6 @@
 const catalog = [
   { name:'宿舍保洁', products:[
-    { name:'宿舍基础保洁（演示）', description:'清洁宿舍地面、桌面及可触及公共区域，按房间面积选择。个人物品由同学提前收好。', skus:[
+    { name:'宿舍基础保洁', description:'清洁宿舍地面、桌面及可触及公共区域，按房间面积选择。个人物品请提前收好。', skus:[
       ['单人床位区域 · 约 8㎡',19,30],['四人间整屋 · 20㎡以内',39,60],['六人间整屋 · 30㎡以内',59,90],
     ] },
     { name:'宿舍深度保洁', description:'地面、桌柜外表、门窗内侧及卫生死角清洁，含基础整理。贵重物品与危险作业由同学提前确认。', skus:[
@@ -11,7 +11,7 @@ const catalog = [
     ] },
   ] },
   { name:'洗衣服务', products:[
-    { name:'标准衣物清洗（演示）', description:'普通可水洗衣物分类清洗、烘干与折叠，预约时间为上门收衣时间。贴身衣物与特殊面料请单独处理。', skus:[
+    { name:'日常衣物清洗', description:'普通可水洗衣物分类清洗、烘干与折叠，预约时间为上门收衣时间。贴身衣物与特殊面料请单独处理。', skus:[
       ['日常衣物 · 3kg以内',18,30],['日常衣物 · 5kg以内',28,30],['日常衣物 · 8kg以内',42,45],
     ] },
     { name:'床品清洗护理', description:'被套、床单、枕套常规水洗烘干，预约上门收取，收取时确认洗标与交付时间。', skus:[
@@ -22,7 +22,7 @@ const catalog = [
     ] },
   ] },
   { name:'家电维修', products:[
-    { name:'家电上门检测（演示）', description:'对指定家电进行故障排查并给出处理建议，价格为检测服务费。涉及配件或额外维修时先确认费用。', skus:[
+    { name:'家电上门检测', description:'对指定家电进行故障排查并给出处理建议，价格为检测服务费。涉及配件或额外维修时先确认费用。', skus:[
       ['小家电检测 · 1台',29,45],['洗衣机检测 · 1台',39,60],['冰箱检测 · 1台',49,60],
     ] },
     { name:'空调清洗养护', description:'对可安全触及的室内机滤网与面板进行清洁。高空作业及室外机处理需由学校确认。', skus:[
@@ -78,6 +78,12 @@ const catalog = [
   ] },
 ]
 
+const legacyNames = new Map([
+  ['宿舍基础保洁','宿舍基础保洁（演示）'],
+  ['日常衣物清洗','标准衣物清洗（演示）'],
+  ['家电上门检测','家电上门检测（演示）'],
+])
+
 async function seedCatalog({baseUrl,phone,password}) {
   if (!phone || !password) throw new Error('请设置 CAMPUS_ADMIN_PHONE 和 CAMPUS_ADMIN_PASSWORD')
   let accessToken
@@ -105,6 +111,18 @@ async function seedCatalog({baseUrl,phone,password}) {
     }
     for (const entry of group.products) {
       let product = products.find(row => String(row.categoryId) === String(category.id) && row.name === entry.name)
+      if (!product && legacyNames.has(entry.name)) {
+        const legacyName = legacyNames.get(entry.name)
+        product = products.find(row => String(row.categoryId) === String(category.id) && row.name === legacyName)
+        if (product) {
+          await request('/product/admin/spu/' + product.id,'PUT',{
+            name:entry.name,categoryId:category.id,description:entry.description,
+            mainImage:product.mainImage,status:product.status,salesCount:product.salesCount,
+          })
+          product.name = entry.name
+          product.description = entry.description
+        }
+      }
       if (!product) {
         await request('/product/admin/spu','POST',{name:entry.name,categoryId:category.id,description:entry.description,status:1,salesCount:0})
         product = (await request('/product/spu/list')).find(row => String(row.categoryId) === String(category.id) && row.name === entry.name)
@@ -113,6 +131,15 @@ async function seedCatalog({baseUrl,phone,password}) {
         createdProducts++
       }
       const detail = await request('/product/spu/' + product.id)
+      const firstSku = entry.skus[0]
+      const legacySku = detail.skus.find(row => row.name === '标准服务')
+      if (legacySku) {
+        await request('/product/admin/sku/' + legacySku.id,'PUT',{
+          id:legacySku.id,spuId:product.id,name:firstSku[0],price:firstSku[1],
+          originalPrice:firstSku[1],stock:legacySku.stock,duration:firstSku[2],
+        })
+        legacySku.name = firstSku[0]
+      }
       for (const [name,price,duration] of entry.skus) {
         if (detail.skus.some(row => row.name === name)) continue
         await request('/product/admin/sku','POST',{spuId:product.id,name,price,originalPrice:price,stock:100,duration})

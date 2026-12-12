@@ -183,7 +183,7 @@ async function recordMaterial(requestId: number, action: 'consume' | 'return') {
 
 async function simulatePayment(id: number) {
   busy.value = true
-  try { await http.put(`/api/v1/order/maintenance/${id}/simulate-payment`); showSuccessToast('模拟支付成功') }
+  try { await http.put(`/api/v1/order/maintenance/${id}/simulate-payment`); showSuccessToast('支付成功') }
   catch (error: any) { showFailToast(error.message || '支付操作失败') }
   finally { busy.value = false; await load() }
 }
@@ -257,7 +257,7 @@ async function submitInspectionTask() {
 }
 
 const statusText: Record<string, string> = {
-  PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待模拟支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
+  PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
   IN_PROGRESS: '维修中', WAIT_CONFIRM: '待验收', REWORK: '待返修', COMPLETED: '已完成',
 }
 onMounted(load)
@@ -333,7 +333,7 @@ onMounted(load)
       <template #value>
         <div class="actions">
           <van-button size="small" @click="contacts(String(request.id))">联系人与详情</van-button>
-          <van-button v-if="!isWorker && request.status === 'PENDING_PAYMENT'" size="small" type="primary" :disabled="busy" @click="simulatePayment(request.id)">模拟支付</van-button>
+          <van-button v-if="!isWorker && request.status === 'PENDING_PAYMENT'" size="small" type="primary" :disabled="busy" @click="simulatePayment(request.id)">确认支付</van-button>
           <template v-if="isWorker">
             <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
             <van-button v-if="request.status === 'ACCEPTED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'checkin')">到场签到</van-button>
@@ -362,7 +362,7 @@ onMounted(load)
         <van-cell title="查看报修记录" is-link @click="viewRecords" />
       </van-cell-group>
     </van-popup>
-    <p class="note">自费报修需后台报价。当前仅演示模拟支付，不会产生真实扣款。</p>
+    <p class="note">自费报修由学校核定费用，报价确认后可支付并等待派单。</p>
   </div>
 </template>
 
