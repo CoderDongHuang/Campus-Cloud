@@ -476,7 +476,7 @@ async function run(name, body) { await body(); console.log(`PASS ${name}`) }
       const page = await student.newPage()
       await page.goto(`${h5}/student/service/1`)
       await page.getByText('¥12.50', { exact: true }).first().waitFor()
-      await page.getByRole('button', { name: '立即下单' }).click()
+      await page.getByRole('button', { name: '立即预约' }).click()
       const appointment = new Date(Date.now()+2*86400000)
       await page.getByLabel('预约时间', {exact:true}).fill(new Date(appointment.getTime()-appointment.getTimezoneOffset()*60000).toISOString().slice(0,16))
       await page.getByRole('button', { name: '提交订单并去支付' }).click()

@@ -9,7 +9,7 @@ async function setup(browser) {
   await context.addInitScript(() => {
     for (const [key,value] of Object.entries({accessToken:'test',refreshToken:'test',userId:'7',userType:'STUDENT'})) localStorage.setItem(key,value)
   })
-  const state = {profile:{id:'7',nickname:'测试同学',phone:'18800003101',avatar:'',cover:''}, unread:3, posts:0, pay:0, uploads:0, images:{}, rejectUpload:false, rejectOrder:false}
+  const state = {profile:{id:'7',nickname:'测试同学',phone:'18800003101',avatar:'',cover:''}, unread:3, posts:0, orderPayload:null, sentMessages:[], pay:0, uploads:0, images:{}, rejectUpload:false, rejectOrder:false}
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.replace('/api/v1','')
@@ -21,16 +21,25 @@ async function setup(browser) {
     }
     if (path === '/user/school/profile') return respond(null)
     if (path === '/user/address/list') return respond([{id:'1',contactName:'测试同学',contactPhone:'18800003101',campusName:'主校区',buildingName:'1栋',roomNumber:'101',isDefault:1}])
-    if (path === '/product/spu/1') return respond({spu:{id:'1',name:'保洁服务',status:1},skus:[{id:'2',name:'标准规格',price:29,stock:100}]})
+    if (path === '/product/spu/1') return respond({spu:{id:'1',name:'保洁服务',description:'宿舍清洁服务',status:1},skus:[
+      {id:'2',name:'基础服务',price:29,stock:100,duration:30},
+      {id:'3',name:'标准服务',price:49,stock:50,duration:60},
+      {id:'4',name:'深度服务',price:79,stock:20,duration:90},
+      {id:'5',name:'售罄服务',price:99,stock:0,duration:120},
+    ]})
     if (path === '/coupon/my') return respond([])
-    if (path === '/order/orders' && method === 'POST') { state.posts++; return respond(order,state.rejectOrder ? 500 : 200) }
+    if (path === '/order/orders' && method === 'POST') { state.posts++; state.orderPayload=request.postDataJSON(); return respond(order,state.rejectOrder ? 500 : 200) }
     if (path === '/order/orders') return respond([order])
     if (path === '/order/orders/' + order.orderNo) return respond({order,logs:[{logId:'1',remark:'订单创建',createTime:order.createTime}]})
     if (path === '/payment/pay') {state.pay++; return respond({channel:'mock',status:'PAY_SUCCESS'})}
     if (path === '/im/sessions') return respond([{sessionId:'support-7',title:'校享客服',type:'support',unread:state.unread,lastMessage:'你好',updatedAt:'2026-12-11T10:00:00Z'}])
     if (path === '/im/sessions/support-7') return respond({sessionId:'support-7',title:'校享客服',type:'support',readOnly:false})
     if (path === '/im/messages/support-7/read') {state.unread=0; return respond(null)}
-    if (path === '/im/messages/support-7') return respond([{id:'1',senderId:'8',content:'你好',createdAt:'2026-12-11T10:00:00Z'}])
+    if (path === '/im/messages/support-7' && method === 'POST') { state.sentMessages.push(request.postDataJSON()); return respond(null) }
+    if (path === '/im/messages/support-7') return respond([
+      {id:'1',senderId:'8',content:'你好',createdAt:'2026-12-11T10:00:00Z'},
+      ...state.sentMessages.map((item,index) => ({id:item.id,senderId:'7',content:item.content,createdAt:`2026-12-11T10:${String(index+1).padStart(2,'0')}:00Z`})),
+    ])
     if (path === '/file/upload') {
       state.uploads++
       if (state.rejectUpload) return respond(null,500)
@@ -73,7 +82,22 @@ async function main() {
     await dialog.waitFor({state:'hidden'})
     console.log('PASS lazy-route popup, readable toast, dialog content and cancel action')
 
-    await page.goto(base + '/student/order/confirm?spuId=1')
+    await page.goto(base + '/student/service/1')
+    const detailSkus = page.locator('.sku-option')
+    await detailSkus.nth(1).click()
+    assert.equal(await detailSkus.nth(1).getAttribute('aria-pressed'),'true')
+    assert.equal(await detailSkus.nth(0).getAttribute('aria-pressed'),'false')
+    assert.equal(await detailSkus.nth(3).isDisabled(),true)
+    await detailSkus.nth(3).click({force:true})
+    assert.equal(await detailSkus.nth(1).getAttribute('aria-pressed'),'true')
+    await page.getByRole('button',{name:'立即预约'}).click()
+    await page.waitForURL('**/student/order/confirm?spuId=1&skuId=3')
+    await page.getByRole('button',{name:/标准服务/}).waitFor()
+    assert.equal(await page.getByRole('button',{name:/标准服务/}).getAttribute('aria-pressed'),'true')
+    const confirmSkus = page.locator('.sku-option')
+    await confirmSkus.nth(2).click()
+    assert.equal(await confirmSkus.nth(2).getAttribute('aria-pressed'),'true')
+    assert.equal(await page.locator('.sku-option').nth(2).getAttribute('aria-pressed'),'true')
     await page.getByRole('button',{name:'提交订单并去支付'}).click()
     await page.getByRole('alert').getByText('请选择未来 30 天内的预约时间',{exact:true}).waitFor()
     assert.equal(state.posts,0)
@@ -87,6 +111,7 @@ async function main() {
     await page.waitForURL('**/student/orders/' + order.orderNo + '?created=1')
     await page.getByText('订单已创建，下一步请支付',{exact:true}).waitFor()
     assert.equal(state.posts,2)
+    assert.equal(state.orderPayload.skuId,'4')
     assert.ok(!(await page.locator('body').innerText()).includes('T10:30'))
     await page.getByRole('button',{name:'支付',exact:true}).click()
     await dialog.getByText('确认继续支付订单？支付结果将在本页更新。',{exact:true}).waitFor()
@@ -105,10 +130,15 @@ async function main() {
     await page.getByText('校享客服',{exact:true}).click()
     await page.getByText('你好',{exact:true}).waitFor()
     await read
+    await page.getByLabel('消息内容',{exact:true}).fill('我想咨询服务时间')
+    await page.getByRole('button',{name:'发送',exact:true}).click()
+    await page.getByText('我想咨询服务时间',{exact:true}).waitFor()
+    assert.equal(state.sentMessages.length,1)
+    assert.equal(state.sentMessages[0].content,'我想咨询服务时间')
     await page.locator('.van-nav-bar__left').click()
     await page.getByText('校享客服',{exact:true}).waitFor()
     assert.equal(await badge.count(),0)
-    console.log('PASS avatar-corner unread count and clearing after reading')
+    console.log('PASS avatar-corner unread count, clearing after reading and message send')
 
     await page.goto(base + '/student/profile')
     const png = Buffer.from(await page.evaluate(() => {
