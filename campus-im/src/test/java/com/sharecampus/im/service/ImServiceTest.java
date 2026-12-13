@@ -113,4 +113,46 @@ class ImServiceTest {
         assertEquals(7L,fields.get("receiverId"));
         assertEquals(10L,fields.get("senderId"));
     }
+
+    @Test void workerCanReachBothSupportQueuesAndReceiveAdministratorReplies() {
+        UserContext.get().setUserType("WORKER");
+        when(contacts.contact(7L)).thenReturn(Result.success(Map.of("userType", "WORKER", "nickname", "测试师傅")));
+        for (String type : java.util.List.of("support", "school")) {
+            ImMessage input = new ImMessage();
+            input.setId(type + "-worker-message");
+            input.setContent("服务咨询");
+            input.setSessionId(type + "-7");
+            service.saveMessage(input);
+        }
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).findAndModify(any(Query.class), update.capture(), any(FindAndModifyOptions.class), eq(ImMessage.class));
+        for (Update captured : update.getAllValues()) {
+            var fields = (org.bson.Document) captured.getUpdateObject().get("$setOnInsert");
+            assertEquals(7L, fields.get("senderId"));
+            assertEquals(0L, fields.get("receiverId"));
+            assertEquals("WORKER", fields.get("senderType"));
+        }
+        assertThrows(BizException.class, () -> service.getMessages("support-8", 1, 20));
+        UserContext.get().setUserType("ADMIN");
+        UserContext.get().setUserId(10L);
+        clearInvocations(mongo);
+        for (String type : java.util.List.of("support", "school")) {
+            var conversation = new com.sharecampus.im.entity.ImConversation();
+            conversation.setTenantId(3L);
+            conversation.setStudentId(7L);
+            when(mongo.findById("3:" + type + "-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
+            ImMessage reply = new ImMessage();
+            reply.setId(type + "-admin-reply");
+            reply.setContent("已收到师傅咨询");
+            reply.setSessionId(type + "-7");
+            service.saveMessage(reply);
+        }
+        ArgumentCaptor<Update> replies = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).findAndModify(any(Query.class), replies.capture(), any(FindAndModifyOptions.class), eq(ImMessage.class));
+        for (Update captured : replies.getAllValues()) {
+            var fields = (org.bson.Document) captured.getUpdateObject().get("$setOnInsert");
+            assertEquals(10L, fields.get("senderId"));
+            assertEquals(7L, fields.get("receiverId"));
+        }
+    }
 }

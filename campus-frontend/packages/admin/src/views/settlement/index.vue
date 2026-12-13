@@ -6,6 +6,7 @@ import { formatDateTime } from '@shared/utils/date'
 
 const withdraws = ref<any[]>([])
 const issues = ref<any[]>([])
+const tips = ref<any[]>([])
 const busy = ref('')
 const methods:Record<string,string> = { BANK:'银行卡', ALIPAY:'支付宝', WECHAT:'微信' }
 const statuses:Record<string,string> = { PENDING:'待审核', APPROVED:'审核通过，待出款', PAID:'已出款', REJECTED:'已驳回', FAILED:'出款失败' }
@@ -20,6 +21,10 @@ async function reconcile() {
 async function fetch() {
   try { const res = await http.get('/api/v1/settlement/admin/withdraws'); withdraws.value = res.data.data || [] }
   catch (error:any) { ElMessage.error(error.message || '提现申请加载失败') }
+}
+async function loadTips() {
+  try { tips.value = (await http.get('/payment/admin/tips')).data.data || [] }
+  catch (error:any) { ElMessage.error(error.message || '打赏明细加载失败') }
 }
 async function approve(id: string) {
   if (busy.value) return
@@ -43,7 +48,7 @@ async function reject(id: string) {
   } catch (error:any) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error.message || '驳回失败') }
   finally { busy.value = '' }
 }
-onMounted(fetch)
+onMounted(() => { fetch(); loadTips() })
 </script>
 <template>
   <div><div class="ph"><h2>结算管理</h2></div>
@@ -70,6 +75,18 @@ onMounted(fetch)
     <el-card header="支付与分账对账" style="margin-top:16px">
       <el-button @click="reconcile">执行对账</el-button>
       <el-table :data="issues"><el-table-column prop="order_no" label="订单号" /><el-table-column prop="status" label="处理状态" /><el-table-column prop="detail" label="差异说明" /><el-table-column label="检查时间"><template #default="{row}">{{ formatDateTime(row.checked_at) }}</template></el-table-column></el-table>
+    </el-card>
+    <el-card header="学生打赏明细" style="margin-top:16px">
+      <el-button @click="loadTips">刷新打赏明细</el-button>
+      <el-table :data="tips">
+        <el-table-column prop="relatedOrderNo" label="服务订单号" min-width="210" />
+        <el-table-column prop="payOrderNo" label="支付单号" min-width="210" />
+        <el-table-column prop="userId" label="学生ID" min-width="180" />
+        <el-table-column prop="workerId" label="师傅ID" min-width="180" />
+        <el-table-column prop="amount" label="打赏金额（元）" width="130" />
+        <el-table-column label="支付状态" width="100"><template #default="{row}">{{ ({PAY_SUCCESS:'已支付',PAYING:'待支付',PAY_FAILED:'支付失败',CLOSED:'已关闭'} as Record<string,string>)[row.status] || row.status }}</template></el-table-column>
+        <el-table-column label="支付时间" width="170"><template #default="{row}">{{ formatDateTime(row.payTime) }}</template></el-table-column>
+      </el-table>
     </el-card>
   </div>
 </template>

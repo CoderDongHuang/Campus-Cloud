@@ -102,8 +102,11 @@ class ReviewIntegrationTest {
     @Test void duplicateReviewRejectedAndApprovalUpdatesRatingOnce() {
         completedOrder();var review=input(5);review.setWorkerId(666L);service.submit(review);
         assertEquals(9L,review.getWorkerId());assertEquals("PENDING",review.getStatus());
+        identity(10L,3L,"ADMIN");
         assertTrue(service.listByWorker(9L).isEmpty());
+        identity(7L,3L,"STUDENT");
         assertThrows(BizException.class, () -> service.submit(input(5)));
+        identity(10L,3L,"ADMIN");
         service.approveReview(review.getId());service.approveReview(review.getId());
         assertEquals(1,service.getWorkerRating(9L).getReviewCount());assertEquals(1,service.listByWorker(9L).size());
     }
@@ -114,6 +117,22 @@ class ReviewIntegrationTest {
         assertEquals(List.of("/api/v1/file/3_7_image.png"),service.saveImages(review.getId(),List.of(image)));
         identity(8L,3L,"STUDENT");assertThrows(BizException.class, () -> service.saveImages(review.getId(),List.of(image)));
         verify(files,times(1)).upload(any());
+    }
+
+    @Test void reviewDetailsAreHiddenFromWorkersAndOtherStudents() {
+        completedOrder();
+        var review = input(5);
+        service.submit(review);
+        service.approveReview(review.getId());
+        assertNotNull(service.getByOrderId(1L));
+        identity(8L, 3L, "STUDENT");
+        assertNull(service.getByOrderId(1L));
+        identity(9L, 3L, "WORKER");
+        assertThrows(BizException.class, () -> service.getByOrderId(1L));
+        assertThrows(BizException.class, () -> service.listByWorker(9L));
+        identity(10L, 3L, "ADMIN");
+        assertNotNull(service.getByOrderId(1L));
+        assertEquals(1, service.adminReviews().size());
     }
 
 }

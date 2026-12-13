@@ -2,6 +2,7 @@ package com.sharecampus.payment.service;
 
 import cn.hutool.core.util.IdUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.sharecampus.common.core.exception.BizException;
 import com.sharecampus.common.core.exception.ErrorCode;
 import com.sharecampus.common.mq.MqConstants;
@@ -96,6 +97,21 @@ public class PaymentService {
         return payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
                 .eq(PayOrder::getWorkerId, AccessGuard.userId()).eq(PayOrder::getBusinessType, "TIP")
                 .eq(PayOrder::getStatus, "PAY_SUCCESS").orderByDesc(PayOrder::getPayTime));
+    }
+
+    public Map<String, Object> receivedTipsSummary() {
+        AccessGuard.requireRole("WORKER");
+        QueryWrapper<PayOrder> totalQuery = new QueryWrapper<PayOrder>()
+                .select("COALESCE(SUM(amount), 0)")
+                .eq("worker_id", AccessGuard.userId()).eq("business_type", "TIP").eq("status", "PAY_SUCCESS");
+        Object total = payOrderMapper.selectObjs(totalQuery).stream().findFirst().orElse(BigDecimal.ZERO);
+        return Map.of("totalAmount", total);
+    }
+
+    public List<PayOrder> adminTips() {
+        AccessGuard.requireRole("ADMIN");
+        return payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getBusinessType, "TIP").orderByDesc(PayOrder::getCreateTime));
     }
 
     @Transactional

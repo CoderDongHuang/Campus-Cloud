@@ -26,6 +26,7 @@ public class ImService {
 
     private boolean admin() { return "ADMIN".equals(UserContext.get().getUserType()); }
     private boolean student() { return "STUDENT".equals(UserContext.get().getUserType()); }
+    private boolean worker() { return "WORKER".equals(UserContext.get().getUserType()); }
 
     @RabbitListener(queues = MqConstants.IM_SYSTEM_QUEUE)
     public void handleSystemCard(MqMessage event) {
@@ -54,7 +55,7 @@ public class ImService {
         } else {
             Long owner = requireSpecial(sessionId);
             String type = specialType(sessionId);
-            if (student() && (type.equals("support") || type.equals("school")))
+            if ((student() || worker()) && (type.equals("support") || type.equals("school")))
                 remember(sessionId, type, owner, null, TITLES.get(type));
         }
         return sessionInfo(sessionId);
@@ -64,7 +65,7 @@ public class ImService {
         validatePage(page, size);
         if (!admin()) discoverLegacySessions(page, size);
         List<Map<String, Object>> result = new ArrayList<>();
-        if (student() && page == 1) {
+        if ((student() || worker()) && page == 1) {
             for (String type : List.of("orders", "support", "coupons", "school")) {
                 String sessionId = type + "-" + AccessGuard.userId();
                 if (type.equals("support") || type.equals("school"))
@@ -112,7 +113,7 @@ public class ImService {
         }
         if (response == null || response.getCode() != 200 || response.getData() == null) throw new BizException(ErrorCode.USER_NOT_FOUND);
         var person = response.getData();
-        if ((type.equals("school") || type.equals("support")) && !"STUDENT".equals(person.get("userType")))
+        if ((type.equals("school") || type.equals("support")) && !Set.of("STUDENT", "WORKER").contains(String.valueOf(person.get("userType"))))
             throw new BizException(ErrorCode.FORBIDDEN);
         Update update = new Update().setOnInsert("tenantId", AccessGuard.tenantId()).setOnInsert("sessionId", sessionId)
                 .setOnInsert("type", type).setOnInsert("studentId", studentId).set("workerId", workerId)
@@ -166,7 +167,7 @@ public class ImService {
         if (type != null) {
             Long owner = requireSpecial(sessionId);
             if (type.equals("orders") || type.equals("coupons")) throw new BizException(ErrorCode.FORBIDDEN);
-            if (student() && mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class) == null)
+            if ((student() || worker()) && mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class) == null)
                 remember(sessionId, type, owner, null, TITLES.get(type));
             receiver = admin() ? owner : 0L;
         } else {
@@ -230,7 +231,7 @@ public class ImService {
         long owner;
         try { owner = Long.parseLong(sessionId.substring(type.length() + 1)); }
         catch (NumberFormatException invalid) { throw new BizException(ErrorCode.FORBIDDEN); }
-        if (student() && owner == AccessGuard.userId()) return owner;
+        if ((student() || worker()) && owner == AccessGuard.userId()) return owner;
         if (admin() && (type.equals("support") || type.equals("school"))) {
             if (mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class) != null) return owner;
         }

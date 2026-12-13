@@ -15,6 +15,7 @@ const skus = ref<Sku[]>([])
 const selectedSkuId = ref<string>(String(route.query.skuId || draft.skuId || ''))
 const addressId = ref<string>(draft.addressId || '')
 const appointmentTime = ref(draft.appointmentTime || '')
+const serviceRequest = ref(draft.serviceRequest || '')
 const addresses = ref<any[]>([])
 const coupons = ref<any[]>([])
 const couponId = ref(draft.couponId || '')
@@ -30,7 +31,7 @@ const eligibleCoupons = computed(() => coupons.value.filter(coupon => Number(cou
 function localTime(date:Date) { return new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16) }
 const minTime = computed(() => localTime(new Date(Date.now()+60000)))
 const maxTime = computed(() => localTime(new Date(Date.now()+30*86400000)))
-watch([selectedSkuId,addressId,appointmentTime,couponId], () => sessionStorage.setItem(draftKey, JSON.stringify({ skuId:selectedSkuId.value,addressId:addressId.value,appointmentTime:appointmentTime.value,couponId:couponId.value })))
+watch([selectedSkuId,addressId,appointmentTime,couponId,serviceRequest], () => sessionStorage.setItem(draftKey, JSON.stringify({ skuId:selectedSkuId.value,addressId:addressId.value,appointmentTime:appointmentTime.value,couponId:couponId.value,serviceRequest:serviceRequest.value })))
 async function load() {
   loading.value = true
   loadError.value = ''
@@ -66,6 +67,7 @@ async function submit() {
       spuId,skuId:selectedSku.value.id,addressId:addressId.value,
       appointmentTime:appointmentTime.value.length === 16 ? appointmentTime.value + ':00' : appointmentTime.value,
       couponId:couponId.value || undefined,
+      serviceRequest:serviceRequest.value.trim() || undefined,
     })
     const orderNo = response.data.data?.orderNo
     if (!orderNo) throw new Error('订单提交结果异常，请到我的订单核查后再操作')
@@ -102,6 +104,7 @@ onMounted(load)
         <van-cell v-if="selectedAddress" title="学生联系人" :value="selectedAddress.contactName + ' ' + selectedAddress.contactPhone" />
         <van-cell :title="addresses.length ? '新增或修改地址' : '请先添加服务地址'" is-link @click="router.push('/student/addresses')" />
         <van-field label="预约时间" required><template #input><input ref="appointmentInput" v-model="appointmentTime" type="datetime-local" aria-label="预约时间" :aria-invalid="!!submitError && !appointmentTime" :min="minTime" :max="maxTime" /></template></van-field>
+        <van-field v-model="serviceRequest" label="服务需求" type="textarea" rows="3" maxlength="1000" show-word-limit placeholder="请说明需要处理的问题、物品情况或其他上门要求" />
         <van-cell title="预约说明" label="可预约未来 30 天。支付后等待师傅接单，接单后可在订单详情查看联系方式并自主发起聊天。" />
         <van-field label="优惠券"><template #input><select v-model="couponId" aria-label="优惠券"><option value="">不使用优惠券</option><option v-for="coupon in eligibleCoupons" :key="coupon.id" :value="String(coupon.id)">优惠值 {{ coupon.discountValue }} · 满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
       </van-cell-group>

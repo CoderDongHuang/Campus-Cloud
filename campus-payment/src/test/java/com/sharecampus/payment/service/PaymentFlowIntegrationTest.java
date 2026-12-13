@@ -112,8 +112,11 @@ class PaymentFlowIntegrationTest {
                 eq(com.sharecampus.common.mq.MqConstants.SETTLEMENT_TIP_KEY),any());
         identity(9L,3L,"WORKER");
         assertEquals(2,service.receivedTips().size());
+        assertEquals(0, new BigDecimal("7.00").compareTo(new BigDecimal(service.receivedTipsSummary().get("totalAmount").toString())));
+        assertEquals(java.util.Set.of("totalAmount"), service.receivedTipsSummary().keySet());
         identity(8L,3L,"WORKER");
         assertTrue(service.receivedTips().isEmpty());
+        assertEquals(0, new BigDecimal(service.receivedTipsSummary().get("totalAmount").toString()).signum());
     }
     @Test void tipRequiresCompletedOwnOrderAndValidAmount() {
         completedTipOrder();

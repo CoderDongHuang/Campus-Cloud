@@ -8,6 +8,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     ImageCropper: typeof import('./src/components/ImageCropper.vue')['default']
+    PayoutAccounts: typeof import('./src/components/PayoutAccounts.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     TipPanel: typeof import('./src/components/TipPanel.vue')['default']

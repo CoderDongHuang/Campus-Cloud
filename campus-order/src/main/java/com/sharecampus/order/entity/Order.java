@@ -38,6 +38,14 @@ public class Order {
     private Integer version;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String serviceRequest;
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String serviceName;
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String skuName;
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String addressText;
 
     // ===== 状态委托 =====
     public void pay() { state().pay(this); }
