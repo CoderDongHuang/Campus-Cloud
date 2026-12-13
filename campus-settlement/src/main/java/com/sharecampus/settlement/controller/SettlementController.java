@@ -60,6 +60,13 @@ public class SettlementController {
         return Result.success(settlementService.incomeList(userId));
     }
 
+    @GetMapping("/income-summary")
+    public Result<Map<String, Object>> incomeSummary(@RequestParam(defaultValue = "month") String period,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate until) {
+        return Result.success(settlementService.incomeSummary(period, from, until));
+    }
+
     @PostMapping("/withdraw")
     public Result<WithdrawApply> withdraw(@RequestBody Map<String, Object> body, @RequestHeader("X-User-Id") Long userId) {
         try {

@@ -64,15 +64,25 @@ public class ReviewService {
     }
 
     public OrderReview getByOrderId(Long orderId) {
+        var context = com.sharecampus.common.security.UserContext.get();
+        if (context != null && "WORKER".equals(context.getUserType()))
+            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.FORBIDDEN);
         OrderReview review = reviewMapper.selectOne(new LambdaQueryWrapper<OrderReview>().eq(OrderReview::getOrderId, orderId));
-        if (review != null && !"APPROVED".equals(review.getStatus())
-                && !com.sharecampus.common.security.AccessGuard.userId().equals(review.getUserId())
-                && !"ADMIN".equals(com.sharecampus.common.security.UserContext.get().getUserType())) return null;
+        if (review == null) return null;
+        boolean admin = context != null && "ADMIN".equals(context.getUserType());
+        boolean owner = com.sharecampus.common.security.AccessGuard.userId().equals(review.getUserId());
+        if (!admin && !owner) return null;
         return review;
     }
 
     public List<OrderReview> listByWorker(Long workerId) {
+        com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
         return reviewMapper.selectList(new LambdaQueryWrapper<OrderReview>().eq(OrderReview::getWorkerId, workerId).eq(OrderReview::getStatus, "APPROVED"));
+    }
+
+    public List<OrderReview> adminReviews() {
+        com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
+        return reviewMapper.selectList(new LambdaQueryWrapper<OrderReview>().orderByDesc(OrderReview::getCreateTime));
     }
 
     public WorkerRating getWorkerRating(Long workerId) {

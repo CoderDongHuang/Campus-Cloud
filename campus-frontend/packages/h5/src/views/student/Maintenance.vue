@@ -352,6 +352,12 @@ onMounted(load)
     <van-popup v-model:show="showContact" position="bottom" round closeable>
       <van-cell-group v-if="contactDetail" title="报修联系人" style="padding:25px 0">
         <van-cell title="报修单号" :value="contactDetail.request.requestNo" />
+        <van-cell title="故障标题" :value="contactDetail.request.title" />
+        <van-cell title="问题描述" :label="contactDetail.request.description" />
+        <van-cell title="服务地点" :value="spaces.find(space => String(space.id) === String(contactDetail.request.spaceId))?.name || '地点待确认'" />
+        <van-cell title="预约时间" :value="formatDateTime(contactDetail.request.scheduledStartAt) || '等待安排'" :label="contactDetail.request.scheduledEndAt ? '预计结束 ' + formatDateTime(contactDetail.request.scheduledEndAt) : undefined" />
+        <van-cell title="报修时间" :value="formatDateTime(contactDetail.request.createTime)" />
+        <van-cell title="维修费用" :value="contactDetail.request.feeAmount == null ? '待核定' : '¥' + Number(contactDetail.request.feeAmount).toFixed(2)" />
         <van-cell title="当前进度" :value="statusText[contactDetail.request.status] || contactDetail.request.status" />
         <van-cell v-if="!contactDetail.request.workerId" title="下一步" :label="contactDetail.request.status === 'PENDING_QUOTE' ? '等待学校报价，报价后请在报修记录中继续支付。' : '等待学校派单，派单后可在这里联系师傅。'" />
         <van-cell title="学生" :value="contactDetail.request.contactName || contactDetail.studentContact?.nickname" />

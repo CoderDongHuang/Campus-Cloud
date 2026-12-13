@@ -1545,20 +1545,35 @@ class OrderFlowIntegrationTest {
     }
     @Test void creationUsesLockedQuoteAndDiscardsInjectedFields() {
         when(policy.active()).thenReturn(Result.success(java.util.Map.of("maxOrders", 1000, "maxWorkers", 100)));
-        when(users.address(4L)).thenReturn(Result.success(Map.of("contactName","student")));
-        when(product.detail(anyLong(),anyString())).thenReturn(Result.success(Map.of("spu",Map.of("status",1,"categoryId",5),"skus",List.of(Map.of("id","2","price","20.00","stock",1)))));
+        when(users.address(4L)).thenReturn(Result.success(Map.of("contactName", "student", "campusName", "主校区", "buildingName", "一号楼", "roomNumber", "101")));
+        when(product.detail(anyLong(),anyString())).thenReturn(Result.success(Map.of("spu",Map.of("status",1,"categoryId",5,"name","宿舍保洁"),"skus",List.of(Map.of("id","2","price","20.00","stock",1,"name","标准保洁")))));
         when(resources.reserve(anyMap())).thenReturn(Result.success(Map.of("unitPrice","18.00")));
         when(coupons.lock(anyMap())).thenReturn(Result.success(new BigDecimal("3.00")));
         java.util.concurrent.atomic.AtomicLong id=new java.util.concurrent.atomic.AtomicLong(100);
         when(ids.nextId()).thenAnswer(invocation -> id.incrementAndGet()); when(ids.nextOrderNo()).thenReturn("NEW-1");
         Order input=new Order(); input.setSpuId(1L);input.setSkuId(2L);input.setAddressId(4L);
         input.setAppointmentTime(LocalDateTime.now().plusDays(1));input.setCouponId(6L);
+        input.setServiceRequest("请清洗宿舍窗台与空调滤网");
         input.setWorkerId(666L);input.setPaidTime(LocalDateTime.now());input.setActualAmount(BigDecimal.ONE);
         var order=service.createOrder(input,7L,3L);
         assertNull(order.getWorkerId());assertNull(order.getPaidTime());assertEquals("PENDING_PAY",order.getStatus());
         assertEquals(0,new BigDecimal("15.00").compareTo(order.getActualAmount()));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM t_order_snapshot WHERE tenant_id=3",Integer.class));
         assertNotNull(service.detail("NEW-1",7L,"STUDENT").get("snapshot"));
+        var snapshot = (cn.hutool.json.JSONObject) service.detail("NEW-1",7L,"STUDENT").get("snapshot");
+        assertEquals("请清洗宿舍窗台与空调滤网", snapshot.getStr("serviceRequest"));
+        assertThrows(BizException.class, () -> service.detail("NEW-1", 9L, "WORKER"));
+        service.pay("NEW-1");
+        identity(9L, 3L, "WORKER");
+        var workOrder = service.workOrders(true, null, 1, 20, 9L).get(0);
+        assertEquals("宿舍保洁", workOrder.getServiceName());
+        assertEquals("标准保洁", workOrder.getSkuName());
+        assertEquals("主校区 一号楼 101", workOrder.getAddressText());
+        assertEquals("请清洗宿舍窗台与空调滤网", workOrder.getServiceRequest());
+        assertNotNull(service.detail("NEW-1", 9L, "WORKER").get("snapshot"));
+        identity(9L, 4L, "WORKER");
+        assertTrue(service.workOrders(true, null, 1, 20, 9L).isEmpty());
+        assertThrows(BizException.class, () -> service.detail("NEW-1", 9L, "WORKER"));
     }
     @Test void simultaneousAcceptHasExactlyOneWinner() throws Exception {
         seed("PENDING_ACCEPT");

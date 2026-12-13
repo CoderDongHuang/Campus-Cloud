@@ -88,6 +88,24 @@ class SettlementFlowIntegrationTest {
         jdbc.update("INSERT INTO worker_wallet (user_id,tenant_id,available_amount) VALUES (7,3,100)");
         when(payout.name()).thenReturn("MOCK");
     }
+    @Test void incomeSummaryGroupsArrivalDatesAndKeepsLifetimeTotals() {
+        identity(7L, 3L, "WORKER");
+        jdbc.update("INSERT INTO wallet_ledger (id,tenant_id,user_id,event_key,type,amount,available_after,frozen_after,pending_after,create_time) VALUES "
+                + "(1,3,7,'SETTLE:1','AVAILABLE',85,85,0,0,'2026-12-06 10:00:00'),"
+                + "(2,3,7,'TIP:1','TIP',5,90,0,0,'2026-12-07 11:00:00'),"
+                + "(3,3,7,'FREEZE:1','FREEZE',1,89,1,0,'2026-12-07 12:00:00'),"
+                + "(4,4,7,'TIP:2','TIP',99,99,0,0,'2026-12-07 11:00:00'),"
+                + "(5,3,8,'TIP:3','TIP',99,99,0,0,'2026-12-07 11:00:00')");
+        var summary = service.incomeSummary("week", null, null);
+        assertEquals(0, new BigDecimal("90").compareTo((BigDecimal) summary.get("totalAmount")));
+        assertEquals(2, ((List<?>) summary.get("rows")).size());
+        var filtered = service.incomeSummary("day", java.time.LocalDate.of(2026,12,7), java.time.LocalDate.of(2026,12,7));
+        assertEquals(0, new BigDecimal("5").compareTo((BigDecimal) filtered.get("tipAmount")));
+        assertEquals(0, ((BigDecimal) filtered.get("serviceAmount")).signum());
+        assertEquals(0, new BigDecimal("90").compareTo((BigDecimal) filtered.get("lifetimeTotalAmount")));
+        for (String period : List.of("day", "month", "year"))
+            assertEquals(0, new BigDecimal("90").compareTo((BigDecimal) service.incomeSummary(period,null,null).get("totalAmount")));
+    }
     @Test void boundWithdrawalsFreezeOnceAndApprovalWaitsForActualPayout() {
         seedWallet();
         identity(7L,3L,"WORKER");

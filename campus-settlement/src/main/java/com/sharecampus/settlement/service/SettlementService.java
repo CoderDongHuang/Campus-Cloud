@@ -32,6 +32,47 @@ public class SettlementService {
 
     public String payoutProvider() { return payoutChannel.name(); }
 
+    public java.util.Map<String, Object> incomeSummary(String period, java.time.LocalDate from, java.time.LocalDate until) {
+        com.sharecampus.common.security.AccessGuard.requireRole("WORKER");
+        if (!List.of("day", "week", "month", "year").contains(period)
+                || from != null && until != null && from.isAfter(until)) throw new BizException(ErrorCode.PARAM_ERROR);
+        var groups = new java.util.TreeMap<java.time.LocalDate, BigDecimal[]>(java.util.Comparator.reverseOrder());
+        BigDecimal lifetimeService = BigDecimal.ZERO;
+        BigDecimal lifetimeTips = BigDecimal.ZERO;
+        for (var row : ledgerMapper.dailyIncome(com.sharecampus.common.security.AccessGuard.tenantId(),
+                com.sharecampus.common.security.AccessGuard.userId())) {
+            java.time.LocalDate date = row.incomeDate();
+            BigDecimal service = row.serviceAmount();
+            BigDecimal tips = row.tipAmount();
+            lifetimeService = lifetimeService.add(service);
+            lifetimeTips = lifetimeTips.add(tips);
+            if (from != null && date.isBefore(from) || until != null && date.isAfter(until)) continue;
+            java.time.LocalDate key = switch (period) {
+                case "week" -> date.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
+                case "month" -> date.withDayOfMonth(1);
+                case "year" -> date.withDayOfYear(1);
+                default -> date;
+            };
+            BigDecimal[] amounts = groups.computeIfAbsent(key, ignored -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+            amounts[0] = amounts[0].add(service);
+            amounts[1] = amounts[1].add(tips);
+        }
+        var rows = new java.util.ArrayList<java.util.Map<String, Object>>();
+        BigDecimal serviceTotal = BigDecimal.ZERO;
+        BigDecimal tipTotal = BigDecimal.ZERO;
+        for (var group : groups.entrySet()) {
+            BigDecimal service = group.getValue()[0];
+            BigDecimal tips = group.getValue()[1];
+            rows.add(java.util.Map.of("periodStart", group.getKey(), "serviceAmount", service,
+                    "tipAmount", tips, "totalAmount", service.add(tips)));
+            serviceTotal = serviceTotal.add(service);
+            tipTotal = tipTotal.add(tips);
+        }
+        return java.util.Map.of("rows", rows, "serviceAmount", serviceTotal, "tipAmount", tipTotal,
+                "totalAmount", serviceTotal.add(tipTotal), "lifetimeServiceAmount", lifetimeService,
+                "lifetimeTipAmount", lifetimeTips, "lifetimeTotalAmount", lifetimeService.add(lifetimeTips));
+    }
+
     @Transactional
     public void creditTip(String paymentNo, Long workerId, BigDecimal amount) {
         if (paymentNo == null || !paymentNo.matches("PAY[0-9]+") || workerId == null || workerId <= 0
@@ -202,6 +243,7 @@ public class SettlementService {
 
     public List<WalletLedger> ledgerList(Long userId) {
         return ledgerMapper.selectList(new LambdaQueryWrapper<WalletLedger>().eq(WalletLedger::getUserId, userId)
+                .ne("WORKER".equals(UserContext.get().getUserType()), WalletLedger::getType, "TIP")
                 .orderByDesc(WalletLedger::getCreateTime).last("LIMIT 100"));
     }
 

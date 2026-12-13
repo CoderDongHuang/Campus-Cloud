@@ -114,6 +114,9 @@ public class OrderService {
         order.setSkuId(input.getSkuId());
         order.setAddressId(input.getAddressId());
         order.setAppointmentTime(input.getAppointmentTime());
+        if (input.getServiceRequest() != null && input.getServiceRequest().length() > 1000)
+            throw new BizException(ErrorCode.PARAM_ERROR, "服务需求最多 1000 字");
+        order.setServiceRequest(input.getServiceRequest() == null ? null : input.getServiceRequest().trim());
         order.setCouponId(input.getCouponId());
         Map<String, Object> productData = productOrderClient
                 .detail(order.getSpuId(), gatewayKey).getData();
@@ -452,8 +455,11 @@ public class OrderService {
     /** 订单详情（缓存优先） */
     public Map<String, Object> detail(String orderNo, Long userId, String userType) {
         Order order = getByOrderNo(orderNo);
+        boolean availableToWorker = "WORKER".equals(userType) && "PENDING_ACCEPT".equals(order.getStatus())
+                && order.getWorkerId() == null;
         if (userId == null || (!userId.equals(order.getUserId())
                 && !userId.equals(order.getWorkerId())
+                && !availableToWorker
                 && !"ADMIN".equals(userType))) {
             throw new BizException(ErrorCode.FORBIDDEN);
         }
@@ -498,9 +504,29 @@ public class OrderService {
     public List<Order> workOrders(boolean pool, String status, int page, int size, Long workerId) {
         validatePage(page, size);
         var query = new LambdaQueryWrapper<Order>();
-        if (pool) query.eq(Order::getStatus, "PENDING_ACCEPT");
+        if (pool) query.eq(Order::getStatus, "PENDING_ACCEPT")
+                .and(wrapper -> wrapper.isNull(Order::getWorkerId).or().eq(Order::getWorkerId, workerId));
         else query.eq(Order::getWorkerId, workerId).eq(status != null && !status.isBlank(), Order::getStatus, status);
-        return orderMapper.selectPage(new Page<Order>(page, size), query.orderByDesc(Order::getCreateTime)).getRecords();
+        List<Order> orders = orderMapper.selectPage(new Page<Order>(page, size), query.orderByDesc(Order::getCreateTime)).getRecords();
+        if (orders.isEmpty()) return orders;
+        var snapshots = snapshotMapper.selectList(new LambdaQueryWrapper<OrderSnapshot>()
+                .in(OrderSnapshot::getOrderNo, orders.stream().map(Order::getOrderNo).toList()));
+        var byOrder = snapshots.stream().collect(java.util.stream.Collectors.toMap(OrderSnapshot::getOrderNo,
+                row -> JSONUtil.parseObj(row.getSnapshotData()), (first, second) -> first));
+        for (Order order : orders) {
+            var snapshot = byOrder.get(order.getOrderNo());
+            if (snapshot == null) continue;
+            var service = snapshot.getJSONObject("service");
+            var sku = snapshot.getJSONObject("sku");
+            var address = snapshot.getJSONObject("address");
+            order.setServiceName(service == null ? null : service.getStr("name"));
+            order.setSkuName(sku == null ? null : sku.getStr("name"));
+            order.setServiceRequest(snapshot.getStr("serviceRequest"));
+            if (address != null) order.setAddressText(java.util.stream.Stream.of("campusName", "buildingName", "roomNumber")
+                    .map(address::getStr).filter(value -> value != null && !value.isBlank())
+                    .collect(java.util.stream.Collectors.joining(" ")));
+        }
+        return orders;
     }
 
     public List<Order> adminOrders(String status, int page, int size) {
@@ -548,6 +574,7 @@ public class OrderService {
         data.put("service", productData.get("spu"));
         data.put("sku", skuData);
         data.put("address", addressData);
+        data.put("serviceRequest", order.getServiceRequest());
         data.put("actualAmount", order.getActualAmount());
         data.put("createTime", order.getCreateTime().toString());
         data.put("skuId", order.getSkuId());

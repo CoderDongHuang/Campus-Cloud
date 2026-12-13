@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'
-import AftercarePanel from '@shared/components/AftercarePanel.vue'
 const router = useRouter()
 const pool = ref(true)
 const orders = ref<any[]>([])
@@ -12,16 +11,20 @@ const page = ref(1)
 const loading = ref(false)
 const finished = ref(false)
 const busy = ref('')
+const statusNames: Record<string, string> = { PENDING_ACCEPT:'待接单', IN_PROGRESS:'服务中', WAIT_CONFIRM:'待验收', COMPLETED:'已完成', CANCELED:'已取消', REFUNDING:'退款处理中', REFUNDED:'已退款' }
+let generation = 0
 async function load(reset = false) {
-  if (loading.value) return
+  if (loading.value && !reset) return
+  const current = reset ? ++generation : generation
   loading.value = true
   if (reset) { page.value = 1; orders.value = []; finished.value = false }
   try {
     const response = await http.get('/order/worker/orders', { params: { pool: pool.value, page: page.value, size: 20 } })
+    if (current !== generation) return
     const rows = response.data.data || []
     orders.value.push(...rows); page.value++; finished.value = rows.length < 20
-  } catch (error: any) { showFailToast(error.message || '工单加载失败') }
-  finally { loading.value = false }
+  } catch (error: any) { if (current === generation) showFailToast(error.message || '工单加载失败') }
+  finally { if (current === generation) loading.value = false }
 }
 async function accept(orderNo: string) {
   if (busy.value) return
@@ -36,11 +39,23 @@ onMounted(() => load(true))
   <div>
     <van-nav-bar title="工单" left-arrow @click-left="router.push('/worker')" />
     <van-tabs @change="(name: string | number) => { pool = name === 0; load(true) }"><van-tab title="待接工单池" /><van-tab title="我的任务" /></van-tabs>
-    <van-cell v-for="order in orders" :key="order.orderNo" :title="order.orderNo" :label="`预约 ${formatDateTime(order.appointmentTime)} · ${order.status}`" :value="`¥${order.actualAmount}`">
-      <template #right-icon><van-button v-if="pool" size="small" type="primary" :loading="busy === order.orderNo" @click="accept(order.orderNo)">接单</van-button><van-button v-else size="small" @click="router.push(`/worker/orders/${order.orderNo}`)">详情</van-button></template>
-    </van-cell>
+    <article v-for="order in orders" :key="order.orderNo" class="order-card">
+      <button class="order-info" @click="router.push(`/worker/orders/${order.orderNo}`)">
+        <strong>{{ order.serviceName?.replace(/[（(]演示[）)]/g, '') || '服务预约' }} · {{ order.skuName || '待确认规格' }}</strong>
+        <span>{{ statusNames[order.status] || order.status }} · {{ order.orderNo }}</span>
+        <span>地址 {{ order.addressText || '查看工单详情' }}</span>
+        <span>预约 {{ formatDateTime(order.appointmentTime) || '待确认' }}</span>
+        <span v-if="order.serviceRequest">需求 {{ order.serviceRequest }}</span>
+      </button>
+      <div class="order-actions"><strong>¥{{ Number(order.actualAmount || 0).toFixed(2) }}</strong>
+        <van-button size="small" @click="router.push(`/worker/orders/${order.orderNo}`)">查看详情</van-button>
+        <van-button v-if="pool" size="small" type="primary" :disabled="!!busy" :loading="busy === order.orderNo" @click="accept(order.orderNo)">接单</van-button>
+      </div>
+    </article>
     <van-empty v-if="!loading && !orders.length" description="暂无工单" />
     <van-button v-if="!finished" block :loading="loading" @click="load()">加载更多</van-button>
-    <AftercarePanel />
   </div>
 </template>
+<style scoped>
+.order-card{margin:14px 16px;padding:16px;background:#fff;border-radius:14px}.order-info{display:flex;flex-direction:column;gap:9px;width:100%;padding:0;border:0;background:none;text-align:left;color:#26383d}.order-info strong{font-size:15px}.order-info span{font-size:12px;color:#718189;overflow-wrap:anywhere;line-height:1.6}.order-actions{display:flex;align-items:center;gap:10px;margin-top:16px}.order-actions>strong{flex:1;color:#117e78}
+</style>

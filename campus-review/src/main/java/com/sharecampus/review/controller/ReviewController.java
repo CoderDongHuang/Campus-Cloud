@@ -30,6 +30,7 @@ public class ReviewController {
 
     @GetMapping("/worker/{workerId}/reviews")
     public Result<List<OrderReview>> listByWorker(@PathVariable Long workerId) {
+        com.sharecampus.common.security.AccessGuard.requireRole("ADMIN");
         return Result.success(reviewService.listByWorker(workerId));
     }
 
@@ -47,6 +48,11 @@ public class ReviewController {
     @GetMapping("/admin/pending")
     public Result<List<OrderReview>> pendingReviews() {
         return Result.success(reviewService.pendingReviews());
+    }
+
+    @GetMapping("/admin/reviews")
+    public Result<List<OrderReview>> reviews() {
+        return Result.success(reviewService.adminReviews());
     }
 
     @PutMapping("/admin/reviews/{id}/approve")

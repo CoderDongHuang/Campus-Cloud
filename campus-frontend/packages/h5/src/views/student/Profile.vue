@@ -7,6 +7,7 @@ import { appUrl } from '@shared/utils/navigation'
 import ImageCropper from '@/components/ImageCropper.vue'
 import ServiceFeedback from '@/views/worker/ServiceFeedback.vue'
 import Skills from '@/views/worker/Skills.vue'
+import PayoutAccounts from '@/components/PayoutAccounts.vue'
 const worker = useRoute().path.startsWith('/worker')
 const profile = ref<any>({})
 const school = ref<any>(null)
@@ -26,6 +27,7 @@ const busy = ref(false)
 const smsBusy = ref(false)
 const smsHint = ref('')
 const error = ref('')
+const rating = ref<any>({ avgRating: 0 })
 const uploadBusy = ref(false)
 const avatarInput = ref<HTMLInputElement>()
 const coverInput = ref<HTMLInputElement>()
@@ -52,6 +54,7 @@ async function load() {
     cover.value = await image(profile.value.cover)
     error.value = ''
   } catch (failure:any) { error.value = failure.message || '账户资料加载失败'; showFailToast(error.value) }
+  if (worker) { try { rating.value = (await http.get(`/review/worker/${localStorage.getItem('userId')}/rating`)).data.data || { avgRating:0 } } catch {} }
   if (!worker) {
     try { school.value = (await http.get('/user/school/profile')).data.data }
     catch (failure:any) { showFailToast(failure.message || '学校资料加载失败') }
@@ -138,7 +141,7 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
     <ImageCropper v-if="cropFile" :file="cropFile" :kind="cropKind" :aspect-ratio="cropRatio" :saving="uploadBusy" :error="cropError" @cancel="cropFile=undefined" @confirm="saveImage(cropKind,$event)" />
     <section ref="coverElement" class="cover" :style="cover ? {backgroundImage:'url(' + cover + ')'} : {}">
       <div class="cover-shade"></div><header><h1>我的</h1><button :disabled="uploadBusy" @click="coverInput?.click()"><van-icon name="photograph" /> 更换封面</button></header>
-      <div class="identity"><button class="avatar" aria-label="更换头像" :disabled="uploadBusy" @click="avatarInput?.click()"><img v-if="avatar" :src="avatar" alt="我的头像" /><van-icon v-else name="user-o" size="35" /><span><van-icon name="photograph" size="12" /></span></button><div><h2>{{ profile.nickname || '校园用户' }}</h2><p>{{ profile.phone }}</p></div></div>
+      <div class="identity"><button class="avatar" aria-label="更换头像" :disabled="uploadBusy" @click="avatarInput?.click()"><img v-if="avatar" :src="avatar" alt="我的头像" /><van-icon v-else name="user-o" size="35" /><span><van-icon name="photograph" size="12" /></span></button><div><h2>{{ profile.nickname || '校园用户' }} <small v-if="worker && rating.avgRating">{{ Number(rating.avgRating).toFixed(1) }} 分</small></h2><p>{{ profile.phone }}</p></div></div>
       <input ref="avatarInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="头像文件" @change="upload('avatar',$event)" /><input ref="coverInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="封面文件" @change="upload('cover',$event)" />
     </section>
     <p v-if="uploadBusy" class="hint">图片上传保存中…</p><p v-if="error" class="error" @click="load">{{ error }}，点击重试</p>
@@ -146,6 +149,7 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
     <div v-else class="quick-links"><button @click="$router.push('/student/orders')"><van-icon name="orders-o" size="25" />我的订单</button><button @click="$router.push('/student/orders?view=bills')"><van-icon name="balance-o" size="25" />我的账单</button><button @click="$router.push('/student/coupon')"><van-icon name="coupon-o" size="25" />优惠券</button></div>
     <Skills v-if="worker" :skills="profile.serviceSkills" @saved="profile.serviceSkills=$event" />
     <ServiceFeedback v-if="worker" />
+    <PayoutAccounts v-if="worker" />
     <van-cell-group inset title="个人资料">
       <van-cell title="昵称" :value="profile.nickname" is-link @click="editing=true" />
       <van-cell title="更换头像" is-link @click="avatarInput?.click()" /><van-cell title="更换个人封面" is-link @click="coverInput?.click()" />
@@ -165,3 +169,4 @@ header { position:relative; display:flex; align-items:center; justify-content:sp
 .identity { position:absolute; left:22px; bottom:30px; display:flex; align-items:center; gap:18px; }.avatar { position:relative; border:3px solid rgba(255,255,255,.8); background:#dce9e4; width:84px; height:84px; border-radius:26px; color:#456d62; display:grid; place-items:center; padding:0; }.avatar img { width:100%; height:100%; object-fit:cover; border-radius:23px; }.avatar span { position:absolute; bottom:-5px; right:-5px; background:#fff; width:24px; height:24px; border-radius:50%; display:grid; place-items:center; }.identity h2 { margin:0; font-size:23px; }.identity p { font-size:13px; margin:10px 0 0; opacity:.9; }
 .quick-links { margin:18px 16px 0; background:#fff; border-radius:15px; padding:20px 10px; display:flex; }.quick-links button { flex:1; display:flex; flex-direction:column; align-items:center; gap:11px; background:none; border:0; font-size:13px; color:#356d63; }.hint { padding:8px 16px; color:#7c898e; font-size:12px; line-height:1.6; }.error { color:#a75b2c; padding:12px; font-size:13px; }.settings { padding:26px 16px calc(25px + env(safe-area-inset-bottom)); }.settings h2 { margin:0 0 20px; font-size:20px; }.settings :deep(.van-button--block) { margin-top:20px; }
 </style>
+<style scoped>.identity h2 small{display:inline-block;margin-left:8px;padding:3px 7px;border-radius:9px;background:#f6c453;color:#5d4314;font-size:12px;vertical-align:middle}</style>

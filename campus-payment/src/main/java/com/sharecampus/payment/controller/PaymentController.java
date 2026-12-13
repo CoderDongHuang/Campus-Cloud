@@ -31,8 +31,18 @@ public class PaymentController {
     }
 
     @GetMapping("/worker/tips")
-    public Result<java.util.List<PayOrder>> receivedTips() {
-        return Result.success(paymentService.receivedTips());
+    public Result<Map<String, Object>> receivedTips() {
+        return Result.success(paymentService.receivedTipsSummary());
+    }
+
+    @GetMapping("/worker/tips/summary")
+    public Result<Map<String, Object>> receivedTipsSummary() {
+        return Result.success(paymentService.receivedTipsSummary());
+    }
+
+    @GetMapping("/admin/tips")
+    public Result<java.util.List<PayOrder>> adminTips() {
+        return Result.success(paymentService.adminTips());
     }
 
     @GetMapping("/internal/reconciliation/{orderNo}")
