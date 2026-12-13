@@ -51,6 +51,8 @@ public class MqDeclareConfig {
     // ===== 结算 =====
     @Bean public TopicExchange settlementExchange() { return new TopicExchange(MqConstants.SETTLEMENT_EXCHANGE); }
     @Bean public Queue settlementSettleQueue() { return new Queue(MqConstants.SETTLEMENT_SETTLE_QUEUE, true); }
+    @Bean public Queue settlementTipQueue() { return new Queue(MqConstants.SETTLEMENT_TIP_QUEUE, true); }
+    @Bean public Binding settlementTipBinding() { return BindingBuilder.bind(settlementTipQueue()).to(settlementExchange()).with(MqConstants.SETTLEMENT_TIP_KEY); }
     @Bean public Queue settlementWithdrawQueue() { return new Queue(MqConstants.SETTLEMENT_WITHDRAW_QUEUE, true); }
     @Bean public Binding settlementSettleBinding() { return BindingBuilder.bind(settlementSettleQueue()).to(settlementExchange()).with(MqConstants.SETTLEMENT_SETTLE_KEY); }
     @Bean public Binding settlementWithdrawBinding() { return BindingBuilder.bind(settlementWithdrawQueue()).to(settlementExchange()).with(MqConstants.SETTLEMENT_WITHDRAW_KEY); }

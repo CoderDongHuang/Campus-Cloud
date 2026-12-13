@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import AftercarePanel from '@shared/components/AftercarePanel.vue'
+import TipPanel from '@/components/TipPanel.vue'
 import { formatDateTime } from '@shared/utils/date'
 const route = useRoute()
 const router = useRouter()
@@ -133,6 +134,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <template v-if="!review"><van-field label="评分"><template #input><van-rate v-model="rating" /></template></van-field><van-field v-model="content" label="评价" type="textarea" maxlength="500" /><van-button block :loading="busy" @click="submitReview">提交评价</van-button></template>
       <template v-else><van-cell :title="`评分 ${review.rating}`" :label="review.content" :value="review.status === 'APPROVED' ? '已发布' : '待审核'" /><van-field v-if="review.status === 'PENDING'" label="评价图片"><template #input><input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="upload" /></template></van-field></template>
     </van-cell-group>
+    <TipPanel v-if="!worker && order.status === 'COMPLETED' && order.workerId" :order-id="order.orderId" :worker-name="workerContact.nickname" />
     <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="formatDateTime(item.createTime)" /></van-cell-group>
     <AftercarePanel v-if="order.status === 'COMPLETED'" :order-no="order.orderNo" :completed="true" />
   </div>

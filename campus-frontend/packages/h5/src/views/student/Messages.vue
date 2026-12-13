@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showFailToast } from 'vant'
 import http from '@shared/utils/request'
+import { formatDateTime } from '@shared/utils/date'
 const router = useRouter()
 const worker = useRoute().path.startsWith('/worker')
 const sessions = ref<any[]>([])
@@ -31,7 +32,7 @@ async function load(reset=false, silent=false) {
 }
 onMounted(async () => { await load(true); timer = setInterval(() => { if (page.value === 2) load(true,true) },10000) })
 onUnmounted(() => { if (timer) clearInterval(timer) })
-function time(value:string) { return value ? new Date(value).toLocaleDateString('zh-CN') : '' }
+function time(value:string) { return formatDateTime(value) }
 </script>
 <template>
   <div class="messages-page">

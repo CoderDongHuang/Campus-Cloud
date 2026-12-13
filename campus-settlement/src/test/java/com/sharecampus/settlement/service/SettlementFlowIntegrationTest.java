@@ -33,7 +33,7 @@ class SettlementFlowIntegrationTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.sharecampus.settlement.mapper")
-    @Import({SettlementService.class, ReconciliationService.class, MybatisPlusConfig.class})
+    @Import({SettlementService.class, PayoutAccountService.class, ReconciliationService.class, MybatisPlusConfig.class})
     static class Config {
         @Bean DataSource dataSource() {
             String mysqlBase = System.getProperty("campus.test.mysql.base-url");
@@ -63,6 +63,7 @@ class SettlementFlowIntegrationTest {
     @Autowired SettlementService service;
     @Autowired JdbcTemplate jdbc;
     @Autowired PayoutChannel payout;
+    @Autowired PayoutAccountService accounts;
     @BeforeEach void prepare() {
         UserContext.clear();
         if (System.getProperty("campus.test.mysql.base-url") == null) {
@@ -86,6 +87,60 @@ class SettlementFlowIntegrationTest {
     private void seedWallet() {
         jdbc.update("INSERT INTO worker_wallet (user_id,tenant_id,available_amount) VALUES (7,3,100)");
         when(payout.name()).thenReturn("MOCK");
+    }
+    @Test void boundWithdrawalsFreezeOnceAndApprovalWaitsForActualPayout() {
+        seedWallet();
+        identity(7L,3L,"WORKER");
+        accounts.bind(new PayoutAccountService.AccountInput("BANK","张师傅","6222000011112222333","工商银行"));
+        accounts.bind(new PayoutAccountService.AccountInput("ALIPAY","张师傅","18800003101",""));
+        accounts.bind(new PayoutAccountService.AccountInput("WECHAT","张师傅","worker_2026",""));
+        assertEquals(3,accounts.accounts().size());
+        assertTrue(accounts.accounts().stream().allMatch(row -> row.get("account").toString().startsWith("**** ")));
+        Long id=jdbc.queryForObject("SELECT id FROM payout_account WHERE method='BANK'",Long.class);
+        String request="withdraw-request-0001";
+        var first=accounts.withdraw(new BigDecimal("40"),id,request);
+        assertEquals(first.getId(),accounts.withdraw(new BigDecimal("40"),id,request).getId());
+        assertThrows(BizException.class, () -> accounts.withdraw(new BigDecimal("41"),id,request));
+        service.approveWithdraw(first.getId());
+        service.approveWithdraw(first.getId());
+        assertEquals("APPROVED",service.withdrawals(7L).get(0).getStatus());
+        assertEquals(0,new BigDecimal("40").compareTo(service.myWallet(7L).getFrozenAmount()));
+        verify(payout,never()).transfer(anyString(),anyLong(),any());
+        service.rejectWithdraw(first.getId(),"请核对收款信息");
+        service.rejectWithdraw(first.getId(),"重复请求");
+        assertEquals(0,new BigDecimal("100").compareTo(service.myWallet(7L).getAvailableAmount()));
+        identity(8L,3L,"WORKER");
+        assertTrue(accounts.accounts().isEmpty());
+        assertThrows(BizException.class, () -> accounts.withdraw(BigDecimal.ONE,id,"withdraw-request-0002"));
+    }
+    @Test void tipCreditsFullAmountAndDuplicateEventIsIgnored() {
+        seedWallet();
+        service.creditTip("PAY12345",7L,new BigDecimal("5"));
+        service.creditTip("PAY12345",7L,new BigDecimal("5"));
+        service.creditTip("PAY12346",7L,new BigDecimal("2"));
+        assertEquals(0,new BigDecimal("107").compareTo(service.myWallet(7L).getAvailableAmount()));
+        assertEquals(0,new BigDecimal("7").compareTo(service.myWallet(7L).getTotalEarned()));
+        assertEquals(2,service.ledgerList(7L).size());
+        identity(7L,4L,"WORKER");
+        assertTrue(service.ledgerList(7L).isEmpty());
+    }
+    @Test void concurrentBoundWithdrawalRetryFreezesOnlyOnce() throws Exception {
+        seedWallet();
+        identity(7L,3L,"WORKER");
+        accounts.bind(new PayoutAccountService.AccountInput("ALIPAY","张师傅","18800003101",""));
+        Long accountId=jdbc.queryForObject("SELECT id FROM payout_account",Long.class);
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        Callable<Long> request=() -> {
+            identity(7L,3L,"WORKER");
+            try { return accounts.withdraw(new BigDecimal("40"),accountId,"withdraw-concurrent-01").getId(); }
+            finally { UserContext.clear(); }
+        };
+        try {
+            var first=executor.submit(request); var second=executor.submit(request);
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+            assertEquals(1,service.withdrawals(7L).size());
+            assertEquals(0,new BigDecimal("60").compareTo(service.myWallet(7L).getAvailableAmount()));
+        } finally { executor.shutdownNow(); }
     }
     @ParameterizedTest @ValueSource(strings={"0","-1","1.001"})
     void rejectsInvalidWithdrawals(String amount) {

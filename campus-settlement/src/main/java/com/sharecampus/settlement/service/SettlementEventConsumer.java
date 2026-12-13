@@ -21,6 +21,12 @@ public class SettlementEventConsumer {
 
     private final SettlementService settlementService;
 
+    @RabbitListener(queues = MqConstants.SETTLEMENT_TIP_QUEUE)
+    public void handleTipPaid(MqMessage message) {
+        String[] parts = message.getData().split(":");
+        message.withTenant(() -> settlementService.creditTip(parts[0], Long.valueOf(parts[1]), new BigDecimal(parts[2])));
+    }
+
     /** 订单完成 → 创建分账单 */
     @RabbitListener(queues = MqConstants.SETTLEMENT_SETTLE_QUEUE)
     public void handleOrderCompleted(MqMessage msg) {

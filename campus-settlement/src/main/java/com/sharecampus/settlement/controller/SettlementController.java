@@ -20,6 +20,24 @@ public class SettlementController {
 
     private final SettlementService settlementService;
     private final com.sharecampus.settlement.service.ReconciliationService reconciliationService;
+    private final com.sharecampus.settlement.service.PayoutAccountService payoutAccounts;
+
+    @GetMapping("/payout-accounts")
+    public Result<List<Map<String, Object>>> payoutAccounts() {
+        return Result.success(payoutAccounts.accounts());
+    }
+
+    @PutMapping("/payout-accounts")
+    public Result<Void> bindPayoutAccount(@RequestBody com.sharecampus.settlement.service.PayoutAccountService.AccountInput input) {
+        payoutAccounts.bind(input);
+        return Result.success();
+    }
+
+    @GetMapping("/payout-options")
+    public Result<Map<String, Object>> payoutOptions() {
+        return Result.success(Map.of("provider", settlementService.payoutProvider(),
+                "methods", List.of("BANK", "ALIPAY", "WECHAT")));
+    }
 
     @PostMapping("/admin/reconciliation")
     public Result<Void> reconcile() {
@@ -44,8 +62,14 @@ public class SettlementController {
 
     @PostMapping("/withdraw")
     public Result<WithdrawApply> withdraw(@RequestBody Map<String, Object> body, @RequestHeader("X-User-Id") Long userId) {
-        BigDecimal amount = new BigDecimal(body.get("amount").toString());
-        return Result.success(settlementService.applyWithdraw(userId, amount));
+        try {
+            BigDecimal amount = new BigDecimal(body.get("amount").toString());
+            Long accountId = Long.valueOf(body.get("accountId").toString());
+            return Result.success(payoutAccounts.withdraw(amount, accountId, (String) body.get("requestId")));
+        } catch (NullPointerException | NumberFormatException failure) {
+            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.PARAM_ERROR,
+                    "请填写提现金额并选择收款账户");
+        }
     }
 
     @GetMapping("/ledger")
@@ -55,7 +79,9 @@ public class SettlementController {
 
     @GetMapping("/withdrawals")
     public Result<List<WithdrawApply>> withdrawals(@RequestHeader("X-User-Id") Long userId) {
-        return Result.success(settlementService.withdrawals(userId));
+        var rows = settlementService.withdrawals(userId);
+        rows.forEach(row -> row.setRecipientAccount(com.sharecampus.settlement.service.PayoutAccountService.masked(row.getRecipientAccount())));
+        return Result.success(rows);
     }
 
     @PutMapping("/admin/withdraws/{id}/reject")
@@ -67,7 +93,9 @@ public class SettlementController {
     // ===== 运营端：提现审核 =====
     @GetMapping("/admin/withdraws")
     public Result<List<WithdrawApply>> pendingWithdraws() {
-        return Result.success(settlementService.pendingWithdraws());
+        var rows = settlementService.pendingWithdraws();
+        rows.forEach(row -> row.setRecipientAccount(com.sharecampus.settlement.service.PayoutAccountService.masked(row.getRecipientAccount())));
+        return Result.success(rows);
     }
 
     @PutMapping("/admin/withdraws/{id}/approve")

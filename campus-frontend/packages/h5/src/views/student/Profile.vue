@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { appUrl } from '@shared/utils/navigation'
 import ImageCropper from '@/components/ImageCropper.vue'
+import ServiceFeedback from '@/views/worker/ServiceFeedback.vue'
+import Skills from '@/views/worker/Skills.vue'
+const worker = useRoute().path.startsWith('/worker')
 const profile = ref<any>({})
 const school = ref<any>(null)
 const avatar = ref('')
@@ -48,8 +52,10 @@ async function load() {
     cover.value = await image(profile.value.cover)
     error.value = ''
   } catch (failure:any) { error.value = failure.message || '账户资料加载失败'; showFailToast(error.value) }
-  try { school.value = (await http.get('/user/school/profile')).data.data }
-  catch (failure:any) { showFailToast(failure.message || '学校资料加载失败') }
+  if (!worker) {
+    try { school.value = (await http.get('/user/school/profile')).data.data }
+    catch (failure:any) { showFailToast(failure.message || '学校资料加载失败') }
+  }
 }
 function logout() {
   for (const key of ['accessToken','refreshToken','userId','userType','nickname']) localStorage.removeItem(key)
@@ -136,14 +142,18 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
       <input ref="avatarInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="头像文件" @change="upload('avatar',$event)" /><input ref="coverInput" hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="封面文件" @change="upload('cover',$event)" />
     </section>
     <p v-if="uploadBusy" class="hint">图片上传保存中…</p><p v-if="error" class="error" @click="load">{{ error }}，点击重试</p>
-    <div class="quick-links"><button @click="$router.push('/student/orders')"><van-icon name="orders-o" size="25" />我的订单</button><button @click="$router.push('/student/orders?view=bills')"><van-icon name="balance-o" size="25" />我的账单</button><button @click="$router.push('/student/coupon')"><van-icon name="coupon-o" size="25" />优惠券</button></div>
+    <div v-if="worker" class="quick-links"><button @click="$router.push('/worker/orders')"><van-icon name="orders-o" size="25" />我的工单</button><button @click="$router.push('/worker/income')"><van-icon name="balance-o" size="25" />收入与提现</button><button @click="$router.push('/worker/messages')"><van-icon name="chat-o" size="25" />我的消息</button></div>
+    <div v-else class="quick-links"><button @click="$router.push('/student/orders')"><van-icon name="orders-o" size="25" />我的订单</button><button @click="$router.push('/student/orders?view=bills')"><van-icon name="balance-o" size="25" />我的账单</button><button @click="$router.push('/student/coupon')"><van-icon name="coupon-o" size="25" />优惠券</button></div>
+    <Skills v-if="worker" :skills="profile.serviceSkills" @saved="profile.serviceSkills=$event" />
+    <ServiceFeedback v-if="worker" />
     <van-cell-group inset title="个人资料">
       <van-cell title="昵称" :value="profile.nickname" is-link @click="editing=true" />
       <van-cell title="更换头像" is-link @click="avatarInput?.click()" /><van-cell title="更换个人封面" is-link @click="coverInput?.click()" />
       <van-cell title="修改手机号" :value="profile.phone" is-link @click="phoneEditing=true" /><van-cell title="修改密码" is-link @click="passwordEditing=true" />
     </van-cell-group>
     <van-cell-group v-if="school" inset title="学校同步资料"><van-cell title="姓名" :value="school.realName" /><van-cell title="学号" :value="school.personNo" /><van-cell title="宿舍" :value="[school.campusName,school.buildingName,school.roomNumber].filter(Boolean).join(' ') || '未分配'" /><van-cell title="身份状态" :value="school.academicStatus === 'ACTIVE' ? '在校' : '已停用'" /></van-cell-group>
-    <van-cell-group inset title="校园服务"><van-cell title="地址簿" is-link to="/student/addresses" /><van-cell title="校园报修" is-link to="/student/maintenance" /><van-cell title="消息与客服" is-link to="/student/messages" /><van-cell title="退出登录" @click="logout" /></van-cell-group>
+    <van-cell-group v-if="worker" inset title="工作服务"><van-cell title="校园维修工单" is-link to="/worker/maintenance" /><van-cell title="消息与客服" is-link to="/worker/messages" /><van-cell title="退出登录" @click="logout" /></van-cell-group>
+    <van-cell-group v-else inset title="校园服务"><van-cell title="地址簿" is-link to="/student/addresses" /><van-cell title="校园报修" is-link to="/student/maintenance" /><van-cell title="消息与客服" is-link to="/student/messages" /><van-cell title="退出登录" @click="logout" /></van-cell-group>
     <van-popup v-model:show="editing" round position="bottom" closeable><div class="settings"><h2>修改昵称</h2><van-field v-model="nickname" label="昵称" maxlength="40" /><van-button block type="primary" :loading="busy" @click="saveNickname">保存昵称</van-button></div></van-popup>
     <van-popup v-model:show="phoneEditing" round position="bottom" closeable><div class="settings"><h2>修改手机号</h2><van-field v-model="phone" label="新手机号" type="tel" maxlength="11" /><van-field v-model="password" label="当前密码" type="password" autocomplete="current-password" /><van-field v-model="code" label="验证码" maxlength="6"><template #button><van-button size="small" :loading="smsBusy" @click="sendCode">获取验证码</van-button></template></van-field><p class="hint">{{ smsHint }}</p><van-button block type="primary" :loading="busy" @click="savePhone">保存手机号</van-button></div></van-popup>
     <van-popup v-model:show="passwordEditing" round position="bottom" closeable><div class="settings"><h2>修改密码</h2><van-field v-model="oldPassword" label="当前密码" type="password" autocomplete="current-password" /><van-field v-model="newPassword" label="新密码" type="password" autocomplete="new-password" /><van-field v-model="confirmPassword" label="确认新密码" type="password" autocomplete="new-password" /><p class="hint">至少 8 个字符，最多 72 字节。修改后所有设备需重新登录。</p><van-button block type="primary" :loading="busy" @click="savePassword">确认修改密码</van-button></div></van-popup>

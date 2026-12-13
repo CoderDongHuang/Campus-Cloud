@@ -11,10 +11,12 @@ async function complete(orderNo: string) { await axios.put(`/api/v1/order/worker
 <template>
   <div class="page">
     <van-cell title="消息与学生联系" is-link to="/worker/messages" />
+    <van-cell title="我的资料与服务技能" is-link to="/worker/profile" />
     <div class="wallet-card">
       <div class="w-today">累计收入</div><div class="w-amount">¥{{wallet.totalEarned || 0}}</div>
       <div class="w-row"><span>待结算 ¥{{wallet.pendingAmount || 0}}</span><span>可提现 ¥{{wallet.availableAmount || 0}}</span></div>
     </div>
+    <van-cell title="收入与提现" label="查看收入明细、可提现余额和提现进度" is-link to="/worker/income" />
     <van-cell title="进入待接工单池与任务列表" is-link to="/worker/orders" /><van-cell title="校园维修工单" is-link to="/worker/maintenance" /><van-tabs><van-tab title="待接单">
       <div v-for="o in orders.filter((x:any)=>x.status==='PENDING_ACCEPT')" :key="o.orderNo" class="order-card">
         <div class="o-name">{{o.orderNo}}</div><div class="o-price">¥{{o.actualAmount}}</div>

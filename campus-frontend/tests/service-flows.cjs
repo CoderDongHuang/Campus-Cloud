@@ -384,7 +384,8 @@ async function context(browser, role = 'STUDENT') {
     if (path === '/order/worker/orders/ORD-UI/complete') { order.status = 'WAIT_CONFIRM'; return respond(null) }
     if (path === '/order/orders/ORD-UI/confirm') { order.status = 'COMPLETED'; return respond(null) }
     if (path === `/review/reviews/${largeId}`) return respond(review)
-    if (path === '/review/reviews' && method === 'POST') { review = { ...body, id: '31', status: 'PENDING' }; return respond(null) }
+      if (path === '/review/reviews' && method === 'POST') { review = { ...body, id: '31', status: 'PENDING' }; return respond(null) }
+      if (path === '/payment/tips' && method === 'GET') return respond([])
     if (path.startsWith('/im/messages/')) return respond(method === 'GET' ? [] : null)
     if (path === '/settlement/admin/withdraws') return respond([])
     if (path === '/settlement/admin/reconciliation') return respond(method === 'GET' ? [{ order_no: 'ORD-UI', status: 'OPEN', detail: '支付与分账金额不一致' }] : null)

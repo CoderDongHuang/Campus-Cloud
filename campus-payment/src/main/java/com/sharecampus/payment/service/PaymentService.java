@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Map;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -33,6 +34,69 @@ public class PaymentService {
     private final StringRedisTemplate redisTemplate;
     private final OrderPaymentClient orderPaymentClient;
     private final PayRefundMapper payRefundMapper;
+
+    @Transactional
+    public PayOrder tip(Long orderId, BigDecimal amount, String requestId) {
+        AccessGuard.requireRole("STUDENT");
+        if (orderId == null || amount == null || amount.signum() <= 0
+                || amount.compareTo(new BigDecimal("99999999.99")) > 0
+                || amount.stripTrailingZeros().scale() > 2 || requestId == null
+                || !requestId.matches("[a-zA-Z0-9-]{16,64}")) throw new BizException(ErrorCode.PARAM_ERROR);
+        var response = orderPaymentClient.reviewInfo(orderId, "campus-cloud-gateway-2026",
+                AccessGuard.userId().toString(), String.valueOf(AccessGuard.tenantId()), "STUDENT");
+        var order = response == null ? null : response.getData();
+        if (response == null || response.getCode() != 200 || order == null
+                || !"COMPLETED".equals(order.get("status")) || order.get("workerId") == null
+                || !orderId.toString().equals(String.valueOf(order.get("orderId")))
+                || !AccessGuard.userId().toString().equals(String.valueOf(order.get("userId"))))
+            throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW, "请在本人订单验收完成后打赏");
+        String orderNo = order.get("orderNo").toString();
+        String guardKey = "TIPUSER" + AccessGuard.userId();
+        payOrderMapper.ensureGuard(AccessGuard.tenantId(), guardKey);
+        payOrderMapper.lockGuard(AccessGuard.tenantId(), guardKey);
+        PayOrder existing = payOrderMapper.selectOne(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getUserId, AccessGuard.userId()).eq(PayOrder::getRequestId, requestId));
+        if (existing != null) {
+            if (!orderId.equals(existing.getOrderId()) || amount.compareTo(existing.getAmount()) != 0)
+                throw new BizException(ErrorCode.PARAM_ERROR, "重复请求的打赏内容不一致");
+            return existing;
+        }
+        PayOrder payment = new PayOrder();
+        String digest = cn.hutool.crypto.digest.DigestUtil.sha256Hex(
+                AccessGuard.tenantId() + ":" + AccessGuard.userId() + ":" + requestId);
+        String id = new java.math.BigInteger(digest.substring(0, 24), 16).toString();
+        payment.setPayOrderNo("PAY" + id);
+        payment.setOrderNo("TIP" + id);
+        payment.setOrderId(orderId);
+        payment.setRelatedOrderNo(orderNo);
+        payment.setWorkerId(Long.valueOf(order.get("workerId").toString()));
+        payment.setUserId(AccessGuard.userId());
+        payment.setBusinessType("TIP");
+        payment.setRequestId(requestId);
+        payment.setAmount(amount);
+        payment.setChannel(paymentChannel.channelName());
+        payment.setStatus("PAYING");
+        payment.setExpireTime(LocalDateTime.now().plusMinutes(15));
+        payOrderMapper.insert(payment);
+        payment.setChannelTradeNo(paymentChannel.pay(payment.getPayOrderNo(), amount, "服务打赏-" + orderNo));
+        payOrderMapper.updateById(payment);
+        if ("mock".equals(paymentChannel.channelName())) markPaid(payment, "测试渠道确认成功");
+        return payment;
+    }
+
+    public List<PayOrder> tips(Long orderId) {
+        AccessGuard.requireRole("STUDENT");
+        return payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getOrderId, orderId).eq(PayOrder::getUserId, AccessGuard.userId())
+                .eq(PayOrder::getBusinessType, "TIP").orderByDesc(PayOrder::getCreateTime));
+    }
+
+    public List<PayOrder> receivedTips() {
+        AccessGuard.requireRole("WORKER");
+        return payOrderMapper.selectList(new LambdaQueryWrapper<PayOrder>()
+                .eq(PayOrder::getWorkerId, AccessGuard.userId()).eq(PayOrder::getBusinessType, "TIP")
+                .eq(PayOrder::getStatus, "PAY_SUCCESS").orderByDesc(PayOrder::getPayTime));
+    }
 
     @Transactional
     public PayOrder pay(Long orderId, String orderNo, BigDecimal amount, Long userId) {
@@ -118,8 +182,13 @@ public class PaymentService {
         payment.setPayTime(LocalDateTime.now());
         payment.setCallbackData(evidence);
         payOrderMapper.updateById(payment);
-        mqSender.send(MqConstants.PAYMENT_EXCHANGE, "payment.callback.success",
-                MqMessage.of("pay.success", payment.getOrderNo()));
+        if ("TIP".equals(payment.getBusinessType())) {
+            mqSender.send(MqConstants.SETTLEMENT_EXCHANGE, MqConstants.SETTLEMENT_TIP_KEY,
+                    MqMessage.of("tip.paid", payment.getPayOrderNo() + ":" + payment.getWorkerId() + ":" + payment.getAmount()));
+        } else {
+            mqSender.send(MqConstants.PAYMENT_EXCHANGE, "payment.callback.success",
+                    MqMessage.of("pay.success", payment.getOrderNo()));
+        }
     }
 
     @Transactional

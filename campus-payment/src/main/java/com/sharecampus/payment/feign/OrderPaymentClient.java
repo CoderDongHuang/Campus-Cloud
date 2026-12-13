@@ -10,6 +10,12 @@ import java.util.Map;
 
 @FeignClient("campus-order")
 public interface OrderPaymentClient {
+    @GetMapping("/api/v1/order/internal/review/{orderId}")
+    Result<Map<String, Object>> reviewInfo(@PathVariable("orderId") Long orderId,
+            @RequestHeader("X-Gateway-Key") String gatewayKey,
+            @RequestHeader("X-User-Id") String userId,
+            @RequestHeader("X-Tenant-Id") String tenantId,
+            @RequestHeader("X-User-Type") String userType);
     @GetMapping("/api/v1/order/internal/payment/{orderNo}")
     Result<Map<String, Object>> paymentInfo(@PathVariable("orderNo") String orderNo,
             @RequestHeader("X-Gateway-Key") String gatewayKey,

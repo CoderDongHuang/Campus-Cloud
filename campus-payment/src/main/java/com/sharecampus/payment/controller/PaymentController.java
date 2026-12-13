@@ -18,6 +18,23 @@ public class PaymentController {
 
     private final PaymentService paymentService;
 
+    public record TipInput(Long orderId, BigDecimal amount, String requestId) {}
+
+    @PostMapping("/tips")
+    public Result<PayOrder> tip(@RequestBody TipInput input) {
+        return Result.success(paymentService.tip(input.orderId(), input.amount(), input.requestId()));
+    }
+
+    @GetMapping("/tips")
+    public Result<java.util.List<PayOrder>> tips(@RequestParam Long orderId) {
+        return Result.success(paymentService.tips(orderId));
+    }
+
+    @GetMapping("/worker/tips")
+    public Result<java.util.List<PayOrder>> receivedTips() {
+        return Result.success(paymentService.receivedTips());
+    }
+
     @GetMapping("/internal/reconciliation/{orderNo}")
     public Result<Map<String, Object>> reconciliation(@PathVariable String orderNo) {
         return Result.success(paymentService.reconciliationEvidence(orderNo));

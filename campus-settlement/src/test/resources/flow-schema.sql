@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS withdraw_apply (
     user_id BIGINT NOT NULL,
     amount DECIMAL(10,2) NOT NULL,
     channel VARCHAR(20),
+    payout_method VARCHAR(20), payout_account_id BIGINT, recipient_name VARCHAR(50), recipient_account VARCHAR(100), bank_name VARCHAR(100), request_id VARCHAR(64),
     status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
     audit_time DATETIME, audit_remark VARCHAR(500), channel_trade_no VARCHAR(100),
     apply_time DATETIME,
@@ -58,3 +59,10 @@ CREATE TABLE IF NOT EXISTS wallet_ledger (
  is_deleted TINYINT DEFAULT 0, PRIMARY KEY(id), UNIQUE KEY test_index_3(tenant_id,event_key), KEY test_index_4(tenant_id,user_id,create_time)
 );
 CREATE TABLE reconciliation_issue (tenant_id BIGINT, order_no VARCHAR(32), status VARCHAR(20), detail VARCHAR(500), checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(tenant_id,order_no));
+CREATE TABLE payout_account (
+ id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+ method VARCHAR(20) NOT NULL, recipient_name VARCHAR(50) NOT NULL, account VARCHAR(100) NOT NULL,
+ bank_name VARCHAR(100) DEFAULT '', create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+ update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ UNIQUE KEY payout_owner_method(tenant_id,user_id,method)
+);

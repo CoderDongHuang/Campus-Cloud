@@ -36,6 +36,8 @@ public final class MqConstants {
     public static final String SETTLEMENT_SETTLE_KEY = "settlement.settle";
     public static final String SETTLEMENT_WITHDRAW_QUEUE = "settlement.withdraw.queue";
     public static final String SETTLEMENT_WITHDRAW_KEY = "settlement.withdraw";
+    public static final String SETTLEMENT_TIP_QUEUE = "settlement.tip.queue";
+    public static final String SETTLEMENT_TIP_KEY = "settlement.tip";
 
     // ==================== 通知相关 ====================
     public static final String NOTIFY_EXCHANGE = "notify.exchange";

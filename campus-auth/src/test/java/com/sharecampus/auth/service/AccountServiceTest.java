@@ -40,6 +40,18 @@ class AccountServiceTest {
         assertThrows(BizException.class, () -> service.changePhone("wrong","13800000000","123456"));
         verifyNoInteractions(redis);
     }
+    @Test void workerCanSaveSkillsImmediatelyAndStudentsCannotChangeThem() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), "worker-profile-test"), SysUser.class);
+        assertEquals(List.of(),service.profile().get("serviceSkills"));
+        assertThrows(BizException.class, () -> service.updateProfile(Map.of("serviceSkills","[\"PLUMBING\"]")));
+        UserContext.get().setUserType("WORKER");
+        service.updateProfile(Map.of("serviceSkills","[\"PLUMBING\",\"LAUNDRY\"]"));
+        verify(users,times(1)).update(any(),any());
+        user.setServiceSkills("[\"LAUNDRY\",\"PLUMBING\"]");
+        assertEquals(List.of("LAUNDRY","PLUMBING"),service.profile().get("serviceSkills"));
+        assertThrows(BizException.class, () -> service.updateProfile(Map.of("serviceSkills","[\"invalid skill\"]")));
+    }
 
     @Test void credentialVersionInvalidatesAccessAndRefreshIncludingLegacyTokens() {
         @SuppressWarnings("unchecked") ValueOperations<String,String> values = mock(ValueOperations.class);

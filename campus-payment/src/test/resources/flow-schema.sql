@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS pay_order (
     order_id BIGINT NOT NULL,
     order_no VARCHAR(32) NOT NULL,
     user_id BIGINT NOT NULL,
+    business_type VARCHAR(20), related_order_no VARCHAR(32), worker_id BIGINT, request_id VARCHAR(64),
     amount DECIMAL(10,2) NOT NULL,
     channel VARCHAR(20),
     channel_trade_no VARCHAR(64),

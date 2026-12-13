@@ -94,6 +94,64 @@ class PaymentFlowIntegrationTest {
         when(channel.refundWithId(anyString(),anyString(),any(),any(),anyString())).thenAnswer(invocation -> "MOCK-"+invocation.getArgument(0));
         when(channel.queryRefund(anyString())).thenReturn("SUCCESS");
     }
+    private void completedTipOrder() {
+        configureMock();
+        when(orderClient.reviewInfo(anyLong(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+                Result.success(Map.of("orderId","1","orderNo","ORD-1","status","COMPLETED","userId","7","workerId","9")));
+    }
+    @Test void multipleTipsAreIndependentAndRetryReusesPayment() {
+        completedTipOrder();
+        var first=service.tip(1L,new BigDecimal("5"),"tip-request-00000001");
+        assertEquals(first.getId(),service.tip(1L,new BigDecimal("5.00"),"tip-request-00000001").getId());
+        var second=service.tip(1L,new BigDecimal("2"),"tip-request-00000002");
+        assertNotEquals(first.getId(),second.getId());
+        assertEquals("PAY_SUCCESS",first.getStatus());
+        assertEquals("ORD-1",first.getRelatedOrderNo());
+        assertThrows(BizException.class, () -> service.tip(1L,new BigDecimal("6"),"tip-request-00000001"));
+        verify(sender,times(2)).send(eq(com.sharecampus.common.mq.MqConstants.SETTLEMENT_EXCHANGE),
+                eq(com.sharecampus.common.mq.MqConstants.SETTLEMENT_TIP_KEY),any());
+        identity(9L,3L,"WORKER");
+        assertEquals(2,service.receivedTips().size());
+        identity(8L,3L,"WORKER");
+        assertTrue(service.receivedTips().isEmpty());
+    }
+    @Test void tipRequiresCompletedOwnOrderAndValidAmount() {
+        completedTipOrder();
+        for (String amount:List.of("0","-1","1.001","100000000"))
+            assertThrows(BizException.class, () -> service.tip(1L,new BigDecimal(amount),"tip-request-00000001"));
+        when(orderClient.reviewInfo(anyLong(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+                Result.success(Map.of("status","IN_PROGRESS","userId","7","workerId","9")));
+        assertThrows(BizException.class, () -> service.tip(1L,BigDecimal.ONE,"tip-request-00000001"));
+        when(orderClient.reviewInfo(anyLong(),anyString(),anyString(),anyString(),anyString())).thenReturn(
+                Result.success(Map.of("status","COMPLETED","userId","8","workerId","9")));
+        assertThrows(BizException.class, () -> service.tip(1L,BigDecimal.ONE,"tip-request-00000001"));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+    }
+    @Test void concurrentTipRetriesCreateOnePayment() throws Exception {
+        completedTipOrder();
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        Callable<Long> request=() -> {
+            identity(7L,3L,"STUDENT");
+            try { return service.tip(1L,new BigDecimal("5"),"tip-request-concurrent").getId(); }
+            finally { UserContext.clear(); }
+        };
+        try {
+            var first=executor.submit(request); var second=executor.submit(request);
+            assertEquals(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS));
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+        } finally { executor.shutdownNow(); }
+    }
+    @Test void failedTipChannelRequestRetainsProviderIdOnRetry() {
+        completedTipOrder();
+        when(channel.pay(anyString(),any(),anyString())).thenThrow(new IllegalStateException("response lost"))
+                .thenReturn("TIP-RECOVERED");
+        assertThrows(IllegalStateException.class, () -> service.tip(1L,new BigDecimal("5"),"tip-request-recovered"));
+        service.tip(1L,new BigDecimal("5"),"tip-request-recovered");
+        var ids=org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(channel,times(2)).pay(ids.capture(),any(),anyString());
+        assertEquals(ids.getAllValues().get(0),ids.getAllValues().get(1));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM pay_order",Integer.class));
+    }
 
     @Test void billingUsesPaymentAndSuccessfulRefundDatesWithTenantAndOwnerIsolation() {
         jdbc.update("INSERT INTO pay_order(id,tenant_id,pay_order_no,order_id,order_no,user_id,amount,status,pay_time,create_time) VALUES "

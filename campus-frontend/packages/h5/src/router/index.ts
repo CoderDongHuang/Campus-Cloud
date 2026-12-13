@@ -22,9 +22,19 @@ const router = createRouter({
     { path: '/worker/orders', component: () => import('@/views/worker/Orders.vue'), meta: { title: '工单' } },
     { path: '/worker/maintenance', component: () => import('@/views/student/Maintenance.vue'), meta: { title: '维修工单' } },
     { path: '/worker/income', component: () => import('@/views/worker/Income.vue'), meta: { title: '收入' } },
+    { path: '/worker/profile', component: () => import('@/views/student/Profile.vue'), meta: { title: '我的' } },
   ],
 })
 router.beforeEach((to, _from, next) => {
+  if (to.path === '/login') {
+    const userType = localStorage.getItem('userType')
+    if (localStorage.getItem('accessToken')) {
+      next(userType === 'WORKER' ? '/worker' : '/student')
+    } else {
+      window.location.assign(appUrl('admin', '/login').toString())
+    }
+    return
+  }
   const fragment = new URLSearchParams(to.hash.slice(1))
   const encodedSession = fragment.get('session')
   if (encodedSession) {

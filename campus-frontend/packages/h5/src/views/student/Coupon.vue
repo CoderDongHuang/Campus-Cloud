@@ -8,6 +8,7 @@ async function load() {
   try { const [t,m] = await Promise.all([axios.get('/api/v1/coupon/templates'), axios.get('/api/v1/coupon/my')]); templates.value = t.data.data || []; myCoupons.value = m.data.data || [] } catch { showFailToast('优惠券加载失败') }
 }
 onMounted(load)
+function couponName(value: string) { return value.replace(/[（(]演示[）)]/g, '') }
 async function grab(id: string) {
   try { await axios.post(`/api/v1/coupon/grab/${id}`); showSuccessToast('领取成功'); await load() } catch { showFailToast('已领取或库存不足') }
 }
@@ -17,7 +18,7 @@ async function grab(id: string) {
     <van-tabs><van-tab title="抢券">
       <div v-for="t in templates" :key="t.id" class="coupon-card">
         <div class="c-left"><div class="c-value">¥{{t.discountValue}}</div><div class="c-condition">满{{t.useThreshold}}可用</div></div>
-        <div class="c-right"><div class="c-name">{{t.name}}</div><div class="c-stock">剩余 {{t.totalStock}} 张</div><van-button size="small" round type="danger" @click="grab(t.id)">立即抢</van-button></div>
+        <div class="c-right"><div class="c-name">{{couponName(t.name)}}</div><div class="c-stock">剩余 {{t.totalStock}} 张</div><van-button size="small" round type="danger" @click="grab(t.id)">立即抢</van-button></div>
       </div>
     </van-tab><van-tab title="我的券">
       <div v-for="c in myCoupons" :key="c.id" class="coupon-card">

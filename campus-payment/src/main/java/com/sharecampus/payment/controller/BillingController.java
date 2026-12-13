@@ -16,8 +16,8 @@ import java.util.*;
 public class BillingController {
     private final JdbcTemplate jdbc;
     private static final String ENTRIES = """
-        (SELECT CONCAT('pay-',p.id) AS id,p.order_no AS orderNo,p.amount AS amount,
-            'EXPENSE' AS direction,p.pay_time AS occurredAt,'订单支付' AS title
+        (SELECT CONCAT('pay-',p.id) AS id,COALESCE(p.related_order_no,p.order_no) AS orderNo,p.amount AS amount,
+            'EXPENSE' AS direction,p.pay_time AS occurredAt,CASE WHEN p.business_type='TIP' THEN '服务打赏' ELSE '订单支付' END AS title
          FROM pay_order p WHERE p.tenant_id=? AND p.user_id=? AND p.is_deleted=0
             AND p.status='PAY_SUCCESS' AND p.pay_time>=? AND p.pay_time<?
          UNION ALL

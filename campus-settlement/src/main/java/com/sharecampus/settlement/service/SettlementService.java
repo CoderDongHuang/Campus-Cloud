@@ -30,6 +30,22 @@ public class SettlementService {
     private final WalletLedgerMapper ledgerMapper;
     private final PayoutChannel payoutChannel;
 
+    public String payoutProvider() { return payoutChannel.name(); }
+
+    @Transactional
+    public void creditTip(String paymentNo, Long workerId, BigDecimal amount) {
+        if (paymentNo == null || !paymentNo.matches("PAY[0-9]+") || workerId == null || workerId <= 0
+                || amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 2)
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        WorkerWallet wallet = lockedWallet(workerId);
+        String eventKey = "TIP:" + paymentNo;
+        if (ledgerMapper.selectCount(new LambdaQueryWrapper<WalletLedger>().eq(WalletLedger::getEventKey, eventKey)) > 0) return;
+        wallet.setAvailableAmount(wallet.getAvailableAmount().add(amount));
+        wallet.setTotalEarned(wallet.getTotalEarned().add(amount));
+        walletMapper.updateById(wallet);
+        ledger(wallet, eventKey, "TIP", amount);
+    }
+
     /** 验收通过 → 创建分账单 */
     @Transactional
     public void createSettlement(Long orderId, String orderNo, Long workerId, BigDecimal amount, Long categoryId) {
@@ -91,7 +107,8 @@ public class SettlementService {
     /** 师傅申请提现，钱包行锁保护冻结和流水。 */
     @Transactional
     public WithdrawApply applyWithdraw(Long userId, BigDecimal amount) {
-        if (amount == null || amount.signum() <= 0 || amount.stripTrailingZeros().scale() > 2) {
+        if (amount == null || amount.signum() <= 0 || amount.compareTo(new BigDecimal("99999999.99")) > 0
+                || amount.stripTrailingZeros().scale() > 2) {
             throw new BizException(ErrorCode.PARAM_ERROR);
         }
         WorkerWallet wallet = lockedWallet(userId);
@@ -124,7 +141,7 @@ public class SettlementService {
     public List<WithdrawApply> pendingWithdraws() {
         return withdrawMapper.selectList(
                 new LambdaQueryWrapper<WithdrawApply>()
-                        .in(WithdrawApply::getStatus, "PENDING", "FAILED")
+                        .in(WithdrawApply::getStatus, "PENDING", "APPROVED", "FAILED")
                         .orderByDesc(WithdrawApply::getApplyTime));
     }
 
@@ -137,6 +154,11 @@ public class SettlementService {
         WorkerWallet wallet = lockedWallet(apply.getUserId());
         if (wallet.getFrozenAmount().compareTo(apply.getAmount()) < 0) throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
         apply.setAuditTime(LocalDateTime.now());
+        if (apply.getPayoutMethod() != null) {
+            apply.setStatus("APPROVED");
+            withdrawMapper.updateById(apply);
+            return;
+        }
         try {
             apply.setChannelTradeNo(payoutChannel.transfer(apply.getWithdrawNo(), apply.getUserId(), apply.getAmount()));
         } catch (RuntimeException exception) {
@@ -155,9 +177,10 @@ public class SettlementService {
 
     @Transactional
     public void rejectWithdraw(Long id, String reason) {
+        if (reason == null || reason.isBlank() || reason.length() > 500) throw new BizException(ErrorCode.PARAM_ERROR);
         WithdrawApply apply = lockWithdraw(id);
         if ("REJECTED".equals(apply.getStatus())) return;
-        if (!"PENDING".equals(apply.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
+        if (!List.of("PENDING", "APPROVED", "FAILED").contains(apply.getStatus())) throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
         WorkerWallet wallet = lockedWallet(apply.getUserId());
         if (wallet.getFrozenAmount().compareTo(apply.getAmount()) < 0) throw new BizException(ErrorCode.SETTLE_BALANCE_NOT_ENOUGH);
         wallet.setFrozenAmount(wallet.getFrozenAmount().subtract(apply.getAmount()));

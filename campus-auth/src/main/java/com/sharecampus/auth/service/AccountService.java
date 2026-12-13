@@ -36,12 +36,23 @@ public class AccountService {
         result.put("avatar", user.getAvatar());
         result.put("cover", user.getCover());
         result.put("userType", user.getUserType());
+        result.put("serviceSkills", user.getServiceSkills() == null ? List.of()
+                : cn.hutool.json.JSONUtil.toList(user.getServiceSkills(), String.class));
         return result;
     }
 
     public void updateProfile(Map<String, String> body) {
         SysUser user = current();
         var update = new LambdaUpdateWrapper<SysUser>().eq(SysUser::getId, user.getId());
+        if (body.containsKey("serviceSkills")) {
+            AccessGuard.requireRole("WORKER");
+            List<String> skills;
+            try { skills = cn.hutool.json.JSONUtil.toList(body.get("serviceSkills"), String.class); }
+            catch (RuntimeException failure) { throw new BizException(ErrorCode.PARAM_ERROR); }
+            if (skills == null || skills.size() > 40 || skills.stream().anyMatch(skill -> skill == null
+                    || !skill.matches("[A-Z][A-Z0-9_]{1,39}"))) throw new BizException(ErrorCode.PARAM_ERROR);
+            update.set(SysUser::getServiceSkills, cn.hutool.json.JSONUtil.toJsonStr(new TreeSet<>(skills)));
+        }
         if (body.containsKey("nickname")) {
             String name = body.get("nickname");
             if (name == null || name.isBlank() || name.trim().length() > 40) throw new BizException(ErrorCode.PARAM_ERROR);
@@ -58,7 +69,7 @@ public class AccountService {
             if (field.equals("avatar")) update.set(SysUser::getAvatar, url);
             else update.set(SysUser::getCover, url);
         }
-        if (!Collections.disjoint(body.keySet(), List.of("nickname", "avatar", "cover"))) users.update(null, update);
+        if (!Collections.disjoint(body.keySet(), List.of("nickname", "avatar", "cover", "serviceSkills"))) users.update(null, update);
     }
 
     private void verifyPassword(SysUser user, String password) {

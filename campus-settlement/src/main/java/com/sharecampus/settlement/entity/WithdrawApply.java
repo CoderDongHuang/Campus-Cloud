@@ -8,6 +8,12 @@ public class WithdrawApply extends BaseEntity {
     private String withdrawNo; private Long userId; private BigDecimal amount;
     private String channelTradeNo;
     private String auditRemark;
+    private String payoutMethod;
+    private Long payoutAccountId;
+    private String recipientName;
+    private String recipientAccount;
+    private String bankName;
+    private String requestId;
     private String channel; private String status;
     private LocalDateTime applyTime; private LocalDateTime auditTime; private LocalDateTime completeTime;
 }

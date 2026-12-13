@@ -2,15 +2,24 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 const route = useRoute()
-const showNavigation = computed(() => ['/student', '/student/orders', '/student/messages', '/student/profile'].includes(route.path))
+const worker = computed(() => route.path.startsWith('/worker'))
+const navigation = computed(() => worker.value ? [
+  { path:'/worker', icon:'home-o', title:'工作台' },
+  { path:'/worker/orders', icon:'orders-o', title:'工单' },
+  { path:'/worker/messages', icon:'chat-o', title:'消息' },
+  { path:'/worker/profile', icon:'user-o', title:'我的' },
+] : [
+  { path:'/student', icon:'home-o', title:'首页' },
+  { path:'/student/orders', icon:'orders-o', title:'订单' },
+  { path:'/student/messages', icon:'chat-o', title:'消息' },
+  { path:'/student/profile', icon:'user-o', title:'我的' },
+])
+const showNavigation = computed(() => navigation.value.some(item => item.path === route.path))
 </script>
 <template>
   <main :class="{ 'with-navigation': showNavigation }"><router-view /></main>
   <van-tabbar v-if="showNavigation" :model-value="route.path" active-color="#117e78" safe-area-inset-bottom>
-    <van-tabbar-item icon="home-o" to="/student" name="/student">首页</van-tabbar-item>
-    <van-tabbar-item icon="orders-o" to="/student/orders" name="/student/orders">订单</van-tabbar-item>
-    <van-tabbar-item icon="chat-o" to="/student/messages" name="/student/messages">消息</van-tabbar-item>
-    <van-tabbar-item icon="user-o" to="/student/profile" name="/student/profile">我的</van-tabbar-item>
+    <van-tabbar-item v-for="item in navigation" :key="item.path" :icon="item.icon" :to="item.path" :name="item.path">{{ item.title }}</van-tabbar-item>
   </van-tabbar>
 </template>
 <style>

@@ -23,4 +23,8 @@ public class PayOrder extends BaseEntity {
     private LocalDateTime payTime;
     private LocalDateTime expireTime;
     private String callbackData;
+    private String businessType;
+    private String relatedOrderNo;
+    private Long workerId;
+    private String requestId;
 }

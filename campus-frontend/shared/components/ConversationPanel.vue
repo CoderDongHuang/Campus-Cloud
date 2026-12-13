@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onUnmounted } from 'vue'
 import http from '../utils/request'
+import { formatDateTime } from '../utils/date'
 const props = defineProps<{ sessionId:string }>()
 const emit = defineEmits<{ navigate:[session:string] }>()
 const session = ref<any>({})
@@ -18,7 +19,11 @@ let pendingId = ''
 let pendingText = ''
 let loadingGeneration = -1
 let generation = 0
-function timestamp(value:string) { return value ? new Date(value).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '' }
+function timestamp(value:string) { return formatDateTime(value) }
+function displayContent(message:any) {
+  const content = String(message.content || '')
+  return message.systemChannel === 'coupons' ? content.replace(/[（(]演示[）)]/g, '') : content
+}
 async function refresh(scroll = false) {
   if (loadingGeneration === generation || !props.sessionId) return
   const current = generation
@@ -109,7 +114,7 @@ function related(message:any) {
       <p v-if="!messages.length && !error" class="empty">{{ session.readOnly ? '暂无通知' : '发送消息，开始沟通' }}</p>
       <article v-for="message in messages" :key="message.id" class="message" :class="{mine:String(message.senderId) === userId,system:message.senderType === 'SYSTEM'}">
         <time>{{ timestamp(message.createdAt) }}</time>
-        <div class="bubble"><span>{{ message.content }}</span><button v-if="message.senderType === 'SYSTEM'" @click="related(message)">查看{{ message.systemChannel === 'coupons' ? '优惠券' : message.relatedSession?.startsWith('maintenance-') ? '报修' : '订单' }} <span aria-hidden="true">›</span></button></div>
+        <div class="bubble"><span>{{ displayContent(message) }}</span><button v-if="message.senderType === 'SYSTEM'" @click="related(message)">查看{{ message.systemChannel === 'coupons' ? '优惠券' : message.relatedSession?.startsWith('maintenance-') ? '报修' : '订单' }} <span aria-hidden="true">›</span></button></div>
       </article>
     </div>
     <form v-if="session.sessionId && !session.readOnly" class="composer" @submit.prevent="send">
