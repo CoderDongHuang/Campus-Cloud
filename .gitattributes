@@ -1,1 +1,2 @@
 campus-scripts/docker/*.sh text eol=lf
+campus-scripts/redis/*.sh text eol=lf

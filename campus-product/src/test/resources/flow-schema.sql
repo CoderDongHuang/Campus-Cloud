@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS product_category (
     KEY test_index_1 (parent_id)
 );
 CREATE TABLE IF NOT EXISTS product_spu (
+    projection_version BIGINT NOT NULL DEFAULT 0,
     id BIGINT NOT NULL,
     tenant_id BIGINT DEFAULT 0,
     category_id BIGINT NOT NULL,

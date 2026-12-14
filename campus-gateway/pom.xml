@@ -12,6 +12,11 @@
     <name>campus-gateway</name>
 
     <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- Spring Cloud Gateway（响应式网关，不要引入 spring-boot-starter-web） -->
         <dependency>
             <groupId>org.springframework.cloud</groupId>

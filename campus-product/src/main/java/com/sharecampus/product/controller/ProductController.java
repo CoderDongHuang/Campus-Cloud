@@ -4,7 +4,8 @@ import com.sharecampus.common.core.model.Result;
 import com.sharecampus.product.entity.ProductCategory;
 import com.sharecampus.product.entity.ProductSku;
 import com.sharecampus.product.entity.ProductSpu;
-import com.sharecampus.product.service.ProductService;
+import com.sharecampus.product.service.ProductCommandService;
+import com.sharecampus.product.service.ProductQueryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -19,7 +20,8 @@ import com.sharecampus.common.security.UserContext;
 @RequiredArgsConstructor
 public class ProductController {
 
-    private final ProductService productService;
+    private final ProductCommandService productCommandService;
+    private final ProductQueryService productQueryService;
     private final com.sharecampus.product.service.ReservationService reservationService;
 
     @PostMapping("/internal/reservations")
@@ -37,35 +39,35 @@ public class ProductController {
 
     @GetMapping("/spu/top")
     public Result<List<ProductSpu>> spuTop(@RequestParam(defaultValue = "5") int n) {
-        return Result.success(productService.spuTop(n));
+        return Result.success(productQueryService.spuTop(n));
     }
 
     @GetMapping("/categories/tree")
     public Result<List<ProductCategory>> categoryTree() {
-        return Result.success(productService.categoryTree());
+        return Result.success(productQueryService.categoryTree());
     }
 
     @GetMapping("/spu/list")
     public Result<List<ProductSpu>> spuList(@RequestParam(name = "categoryId", required = false) Long categoryId,
                                             @RequestParam(name = "keyword", required = false) String keyword) {
-        return Result.success(productService.spuList(categoryId, keyword));
+        return Result.success(productQueryService.spuList(categoryId, keyword));
     }
 
     @GetMapping("/spu/{id}")
     public Result<Map<String, Object>> spuDetail(@PathVariable Long id) {
-        return Result.success(productService.spuDetail(id));
+        return Result.success(productQueryService.spuDetail(id));
     }
 
     // ===== 后台管理 =====
     @PostMapping("/admin/categories")
     public Result<ProductCategory> saveCategory(@RequestBody ProductCategory category) {
         requireAdmin();
-        return Result.success(productService.saveCategory(category));
+        return Result.success(productCommandService.saveCategory(category));
     }
     @PostMapping("/admin/spu")
     public Result<Void> saveSpu(@RequestBody ProductSpu spu) {
         requireAdmin();
-        productService.saveSpu(spu);
+        productCommandService.saveSpu(spu);
         return Result.success();
     }
 
@@ -73,21 +75,21 @@ public class ProductController {
     public Result<Void> updateSpu(@PathVariable Long id, @RequestBody ProductSpu spu) {
         requireAdmin();
         spu.setId(id);
-        productService.updateSpu(spu);
+        productCommandService.updateSpu(spu);
         return Result.success();
     }
 
     @PutMapping("/admin/spu/{id}/status")
     public Result<Void> updateStatus(@PathVariable Long id, @RequestBody Map<String, Integer> body) {
         requireAdmin();
-        productService.updateSpuStatus(id, body.get("status"));
+        productCommandService.updateSpuStatus(id, body.get("status"));
         return Result.success();
     }
 
     @PostMapping("/admin/sku")
     public Result<Void> saveSku(@RequestBody ProductSku sku) {
         requireAdmin();
-        productService.saveSku(sku);
+        productCommandService.saveSku(sku);
         return Result.success();
     }
 
@@ -95,8 +97,14 @@ public class ProductController {
     public Result<Void> updateSku(@PathVariable Long id, @RequestBody ProductSku sku) {
         requireAdmin();
         sku.setId(id);
-        productService.updateSku(sku);
+        productCommandService.updateSku(sku);
         return Result.success();
+    }
+
+    @PostMapping("/admin/search/rebuild")
+    public Result<Map<String, Object>> rebuildSearch(@RequestParam(defaultValue = "0") long afterId,
+                                                    @RequestParam(defaultValue = "100") int size) {
+        return Result.success(productCommandService.rebuildSearch(afterId, size));
     }
 
     private void requireAdmin() {

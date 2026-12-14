@@ -1,0 +1,116 @@
+services:
+  redis-ha-0:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["6380:6380"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: redis
+      PORT: 6380
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-ha-0:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 6380 ping | grep PONG']
+      interval: 5s
+      retries: 10
+  redis-ha-1:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["6381:6381"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: redis
+      PORT: 6381
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-ha-1:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 6381 ping | grep PONG']
+      interval: 5s
+      retries: 10
+  redis-ha-2:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["6382:6382"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: redis
+      PORT: 6382
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-ha-2:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 6382 ping | grep PONG']
+      interval: 5s
+      retries: 10
+  redis-sentinel-0:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["26379:26379"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: sentinel
+      PORT: 26379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-sentinel-0:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 26379 ping | grep PONG']
+      interval: 5s
+      retries: 10
+  redis-sentinel-1:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["26380:26380"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: sentinel
+      PORT: 26380
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-sentinel-1:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 26380 ping | grep PONG']
+      interval: 5s
+      retries: 10
+  redis-sentinel-2:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    ports: ["26381:26381"]
+    extra_hosts: ["${REDIS_ANNOUNCE_IP:-host.docker.internal}:host-gateway"]
+    environment:
+      ROLE: sentinel
+      PORT: 26381
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      REDIS_ANNOUNCE_IP: ${REDIS_ANNOUNCE_IP:-host.docker.internal}
+    entrypoint: ["/bin/sh", "/opt/start.sh"]
+    volumes:
+      - redis-sentinel-2:/data
+      - ./campus-scripts/redis/start.sh:/opt/start.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -p 26381 ping | grep PONG']
+      interval: 5s
+      retries: 10
+volumes:
+  redis-ha-0:
+  redis-ha-1:
+  redis-ha-2:
+  redis-sentinel-0:
+  redis-sentinel-1:
+  redis-sentinel-2:

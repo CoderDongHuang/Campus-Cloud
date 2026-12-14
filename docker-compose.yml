@@ -25,6 +25,10 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --max_connections=500
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
@@ -146,21 +150,32 @@ services:
 
   # ==================== Canal Server（MySQL binlog → MQ → ES） ====================
   canal-server:
+    profiles: ["cdc"]
     image: canal/canal-server:v1.1.7
     container_name: campus-canal
     restart: unless-stopped
     ports:
       - "11111:11111"
     environment:
-      CANAL_ADMIN_MANAGER: ""
+      CANAL_AUTO_SCAN: "false"
     depends_on:
-      - mysql
-      - rabbitmq
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     volumes:
-      - ./campus-scripts/canal/canal.properties:/home/admin/canal-server/conf/canal.properties
-      - ./campus-scripts/canal/instance.properties:/home/admin/canal-server/conf/example/instance.properties
+      - ./logs/canal-runtime/canal.properties:/home/admin/canal-server/conf/canal.properties
+      - ./logs/canal-runtime/example:/home/admin/canal-server/conf/example
+
+  stream:
+    profiles: ["stream"]
+    build: ./campus-stream
+    restart: unless-stopped
+    ports: ["8091:8091"]
+    environment:
+      CAMPUS_STREAM_SHARED_KEY: ${CAMPUS_STREAM_SHARED_KEY:-}
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+    depends_on: [elasticsearch]
 
   # ==================== ELK 日志收集 ====================
   kibana:

@@ -51,6 +51,26 @@ class SearchTenantSyncTest {
         assertEquals(0L, indexed.get(1).getTenantId());
     }
 
+    @Test
+    void databaseDeletionCreatesTombstoneAndSkipsOtherTables() throws Exception {
+        List<ProductDoc> indexed = new ArrayList<>();
+        SearchService service = service(indexed);
+        String payload = "{\"table\":\"product_spu\",\"type\":\"DELETE\",\"data\":[{\"id\":\"103\",\"projection_version\":\"8\"}]}";
+        service.handleCanalSync(new Message(payload.getBytes(StandardCharsets.UTF_8), new MessageProperties()));
+        assertEquals(0, indexed.get(0).getStatus());
+        service.handleCanalSync(new Message(payload.replace("product_spu", "product_sku").getBytes(StandardCharsets.UTF_8), new MessageProperties()));
+        assertEquals(1, indexed.size());
+    }
+
+    @Test
+    void projectionFailurePropagatesForBrokerRetry() throws Exception {
+        ElasticsearchClient client = mock(ElasticsearchClient.class);
+        org.mockito.Mockito.doThrow(new java.io.IOException("ES unavailable")).when(client).index(any(Function.class));
+        SearchService service = new SearchService(client, mock(StringRedisTemplate.class));
+        MqMessage message = MqMessage.builder().tenantId(1L).data("{\"product\":{\"id\":1}}").build();
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, () -> service.handleProductSync(message));
+    }
+
     private SearchService service(List<ProductDoc> indexed) throws Exception {
         ElasticsearchClient client = mock(ElasticsearchClient.class);
         doAnswer(invocation -> {

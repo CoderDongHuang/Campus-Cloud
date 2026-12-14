@@ -13,6 +13,9 @@ import java.math.BigDecimal;
 public class ProductSpu extends BaseEntity {
     @com.baomidou.mybatisplus.annotation.TableField(exist = false)
     private java.math.BigDecimal startingPrice;
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER,
+            insertStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.NEVER)
+    private Long projectionVersion;
     private Long categoryId;
     private String name;
     private String description;
