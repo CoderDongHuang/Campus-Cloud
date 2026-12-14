@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import AftercarePanel from '@shared/components/AftercarePanel.vue'
-import TipPanel from '@/components/TipPanel.vue'
+import ServiceFeedback from '@/components/ServiceFeedback.vue'
 import { formatDateTime } from '@shared/utils/date'
 const route = useRoute()
 const router = useRouter()
@@ -19,9 +19,6 @@ async function contact() {
     await router.push((worker ? '/worker/im/' : '/student/im/') + order.value.orderNo)
   } catch (error:any) { showFailToast(error.message || '暂时无法建立会话') }
 }
-const review = ref<any>(null)
-const rating = ref(5)
-const content = ref('')
 const busy = ref(false)
 const declineReason = ref('')
 const actionError = ref('')
@@ -57,10 +54,6 @@ async function load() {
   snapshot.value = response.data.data.snapshot || {}
   studentContact.value = response.data.data.studentContact || {}
   workerContact.value = response.data.data.workerContact || {}
-  if (!worker && order.value.status === 'COMPLETED') {
-    const result = await http.get(`/review/reviews/${order.value.orderId}`)
-    review.value = result.data.data
-  }
 }
 async function action(name: string) {
   if (busy.value) return
@@ -97,21 +90,6 @@ async function action(name: string) {
   }
   finally { busy.value = false }
 }
-async function submitReview() {
-  if (busy.value) return
-  busy.value = true
-  try { await http.post('/review/reviews', { orderId: order.value.orderId, rating: rating.value, content: content.value }); showSuccessToast('评价已提交审核'); await load() }
-  catch (error: any) { showFailToast(error.message || '评价失败') }
-  finally { busy.value = false }
-}
-async function upload(event: Event) {
-  const files = (event.target as HTMLInputElement).files
-  if (!files?.length || !review.value) return
-  const body = new FormData()
-  for (const file of files) body.append('files', file)
-  try { await http.post(`/review/reviews/${review.value.id}/images`, body); showSuccessToast('图片已保存'); await load() }
-  catch (error: any) { showFailToast(error.message || '上传失败') }
-}
 onMounted(() => load().catch((error) => showFailToast(error.message || '详情加载失败')))
 </script>
 <template>
@@ -146,11 +124,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <van-field v-model="declineReason" label="退回原因" maxlength="400" />
       <van-button block :loading="busy" @click="decline">退回工单池</van-button>
     </van-cell-group>
-    <van-cell-group v-if="!worker && order.status === 'COMPLETED'" inset title="服务评价">
-      <template v-if="!review"><van-field label="评分"><template #input><van-rate v-model="rating" /></template></van-field><van-field v-model="content" label="评价" type="textarea" maxlength="500" /><van-button block :loading="busy" @click="submitReview">提交评价</van-button></template>
-      <template v-else><van-cell :title="`评分 ${review.rating}`" :label="review.content" :value="review.status === 'APPROVED' ? '已发布' : '待审核'" /><van-field v-if="review.status === 'PENDING'" label="评价图片"><template #input><input type="file" accept="image/png,image/jpeg,image/webp" multiple @change="upload" /></template></van-field></template>
-    </van-cell-group>
-    <TipPanel v-if="!worker && order.status === 'COMPLETED' && order.workerId" :order-id="order.orderId" :worker-name="workerContact.nickname" />
+    <ServiceFeedback v-if="!worker && order.status === 'COMPLETED' && order.workerId" :key="order.orderId" :order-id="order.orderId" :worker-name="workerContact.nickname" />
     <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="formatDateTime(item.createTime)" /></van-cell-group>
     <AftercarePanel v-if="!worker && order.status === 'COMPLETED'" :order-no="order.orderNo" :completed="true" />
   </div>

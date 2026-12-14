@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import BillingPanel from './BillingPanel.vue'
+import BillingPanel from '@/components/BillingPanel.vue'
 import { showFailToast } from 'vant'
 import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'

@@ -41,6 +41,7 @@ public class OrderService {
     private final com.sharecampus.order.feign.TenantPolicyClient tenantPolicyClient;
 
     private final OrderMapper orderMapper;
+    private final com.sharecampus.order.mapper.MaintenanceRequestMapper maintenanceRequests;
     private final OrderSnapshotMapper snapshotMapper;
     private final OrderLogMapper logMapper;
     private final OrderRefundMapper refundMapper;
@@ -537,7 +538,18 @@ public class OrderService {
 
     public Order reviewInfo(Long orderId, Long userId) {
         Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getOrderId, orderId));
-        if (order == null) throw new BizException(ErrorCode.ORDER_NOT_FOUND);
+        if (order == null) {
+            // Service orders and maintenance requests share the same global ID generator.
+            var request = maintenanceRequests.selectById(orderId);
+            if (request == null) throw new BizException(ErrorCode.ORDER_NOT_FOUND);
+            order = new Order();
+            order.setOrderId(request.getId());
+            order.setOrderNo(request.getRequestNo());
+            order.setTenantId(request.getTenantId());
+            order.setUserId(request.getUserId());
+            order.setWorkerId(request.getWorkerId());
+            order.setStatus(request.getStatus());
+        }
         requireOrderOwner(order, userId);
         return order;
     }

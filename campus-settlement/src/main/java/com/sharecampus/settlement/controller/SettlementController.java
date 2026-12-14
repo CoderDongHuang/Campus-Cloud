@@ -60,6 +60,14 @@ public class SettlementController {
         return Result.success(settlementService.incomeList(userId));
     }
 
+    @GetMapping("/income-bills")
+    public Result<Map<String, Object>> incomeBills(
+            @RequestParam @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "30") int size) {
+        return Result.success(settlementService.incomeBills(from, to, page, size));
+    }
+
     @GetMapping("/income-summary")
     public Result<Map<String, Object>> incomeSummary(@RequestParam(defaultValue = "month") String period,
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,

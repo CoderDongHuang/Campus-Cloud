@@ -16,12 +16,12 @@ import java.util.*;
 public class BillingController {
     private final JdbcTemplate jdbc;
     private static final String ENTRIES = """
-        (SELECT CONCAT('pay-',p.id) AS id,COALESCE(p.related_order_no,p.order_no) AS orderNo,p.amount AS amount,
+        (SELECT CONCAT('pay-',p.id) AS id,COALESCE(p.related_order_no,p.order_no) AS orderNo,p.order_id AS orderId,p.amount AS amount,
             'EXPENSE' AS direction,p.pay_time AS occurredAt,CASE WHEN p.business_type='TIP' THEN '服务打赏' ELSE '订单支付' END AS title
          FROM pay_order p WHERE p.tenant_id=? AND p.user_id=? AND p.is_deleted=0
             AND p.status='PAY_SUCCESS' AND p.pay_time>=? AND p.pay_time<?
          UNION ALL
-         SELECT CONCAT('refund-',r.id) AS id,r.order_no AS orderNo,r.refund_amount AS amount,
+         SELECT CONCAT('refund-',r.id) AS id,r.order_no AS orderNo,p.order_id AS orderId,r.refund_amount AS amount,
             'REFUND' AS direction,COALESCE(r.refund_time,r.update_time,r.create_time) AS occurredAt,'订单退款' AS title
          FROM pay_refund r JOIN pay_order p ON p.tenant_id=r.tenant_id AND p.pay_order_no=r.pay_order_no
          WHERE r.tenant_id=? AND p.user_id=? AND r.is_deleted=0 AND p.is_deleted=0
