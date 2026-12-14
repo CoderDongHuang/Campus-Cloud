@@ -5,7 +5,7 @@ spring:
   rabbitmq:
     host: ${MQ_HOST:localhost}
     port: ${MQ_PORT:5672}
-    username: ${MQ_USERNAME:guest}
+    username: ${MQ_USER:guest}
     password: ${MQ_PASSWORD}
     publisher-confirm-type: correlated
   datasource:
