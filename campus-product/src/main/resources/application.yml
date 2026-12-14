@@ -2,6 +2,12 @@ server:
   port: 8083
 
 spring:
+  rabbitmq:
+    host: ${MQ_HOST:localhost}
+    port: ${MQ_PORT:5672}
+    username: ${MQ_USERNAME:guest}
+    password: ${MQ_PASSWORD}
+    publisher-confirm-type: correlated
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://localhost:3307/campus_product?useSSL=false&serverTimezone=Asia/Shanghai
@@ -19,3 +25,7 @@ management:
     web:
       exposure:
         include: health,info,prometheus
+
+campus:
+  events:
+    outbox-enabled: true

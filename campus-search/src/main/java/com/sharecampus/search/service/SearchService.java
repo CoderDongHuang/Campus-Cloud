@@ -5,7 +5,6 @@ import co.elastic.clients.elasticsearch._types.SortOrder;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import com.sharecampus.common.mq.MqConstants;
 import com.sharecampus.common.mq.MqMessage;
-import com.sharecampus.common.security.UserContext;
 import com.sharecampus.search.entity.ProductDoc;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +27,8 @@ public class SearchService {
 
     /** 商品搜索 */
     public List<ProductDoc> search(String keyword, int page, int size, Long tenantId) throws Exception {
+        if (keyword == null || keyword.isBlank() || keyword.length() > 200 || page < 1 || size < 1 || size > 100
+                || (long) page * size > 10000) throw new IllegalArgumentException("Invalid search parameters");
         // 记录热词
         redisTemplate.opsForZSet().incrementScore("hot:search:" + tenantId, keyword, 1);
 
@@ -59,67 +60,51 @@ public class SearchService {
     /** Canal binlog同步消费者 — 处理Canal原生flatMessage格式 */
     @RabbitListener(queues = "canal.data.sync.queue")
     @SuppressWarnings("unchecked")
-    public void handleCanalSync(org.springframework.amqp.core.Message message) {
-        try {
-            String rawJson = new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8);
-            Map<String, Object> canalMsg = objectMapper.readValue(rawJson, Map.class);
-            String type = (String) canalMsg.get("type");
-            List<Map<String, Object>> dataList = (List<Map<String, Object>>) canalMsg.get("data");
-            if (dataList == null || dataList.isEmpty()) return;
-
-            for (Map<String, Object> row : dataList) {
-                String spuId = String.valueOf(row.get("id"));
-                if ("DELETE".equals(type)) {
-                    esClient.delete(d -> d.index("campus_product_spu").id(spuId));
-                    log.info("Canal-ES删除: spuId={}", spuId);
-                } else {
-                    ProductDoc doc = new ProductDoc();
-                    doc.setSpuId(Long.valueOf(spuId));
-                    doc.setTenantId(row.get("tenant_id") == null ? 0L : Long.valueOf(row.get("tenant_id").toString()));
-                    doc.setName((String) row.get("name"));
-                    doc.setDescription((String) row.get("description"));
-                    doc.setStatus(row.get("status") != null ? Integer.valueOf(row.get("status").toString()) : 1);
-                    doc.setSalesCount(row.get("sales_count") != null ? Integer.valueOf(row.get("sales_count").toString()) : 0);
-                    esClient.index(i -> i.index("campus_product_spu").id(spuId).document(doc));
-                    log.info("Canal-ES索引: spuId={}, name={}", spuId, doc.getName());
-                }
-            }
-        } catch (Exception e) {
-            log.error("Canal同步失败", e);
-        }
+    public void handleCanalSync(org.springframework.amqp.core.Message message) throws Exception {
+        Map<String, Object> event = objectMapper.readValue(message.getBody(), Map.class);
+        if (Boolean.TRUE.equals(event.get("isDdl"))) return;
+        if (event.get("table") != null && !"product_spu".equals(event.get("table"))) return;
+        if (event.get("database") != null && !"campus_product".equals(event.get("database"))) return;
+        String type = String.valueOf(event.get("type"));
+        if (!List.of("INSERT", "UPDATE", "DELETE").contains(type)) return;
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) event.get("data");
+        if (rows == null) return;
+        for (Map<String, Object> row : rows) project(row, type, true, 0L);
     }
 
-    /** ProductService MQ消费者 — 收到消息后索引到 ES */
     @RabbitListener(queues = MqConstants.DB_SYNC_PRODUCT_QUEUE)
     @SuppressWarnings("unchecked")
-    public void handleProductSync(MqMessage msg) {
-        log.info("收到数据同步消息: type={}, msgId={}", msg.getType(), msg.getMessageId());
-        try {
-            Map<String, Object> data = objectMapper.readValue(msg.getData(), Map.class);
-            String type = (String) data.getOrDefault("type", "INSERT");
-            Map<String, Object> product = (Map<String, Object>) data.get("product");
-            if (product == null) {
-                log.warn("product为null, 跳过: msgId={}", msg.getMessageId());
-                return;
-            }
+    public void handleProductSync(MqMessage message) throws Exception {
+        Map<String, Object> event = objectMapper.readValue(message.getData(), Map.class);
+        Map<String, Object> row = (Map<String, Object>) event.get("product");
+        if (row == null) throw new IllegalArgumentException("Missing product snapshot");
+        project(row, String.valueOf(event.getOrDefault("type", "INSERT")), false, message.getTenantId());
+    }
 
-            String spuId = String.valueOf(product.get("id"));
-            if ("DELETE".equals(type)) {
-                esClient.delete(d -> d.index("campus_product_spu").id(spuId));
-                log.info("ES删除商品: spuId={}", spuId);
-            } else {
-                ProductDoc doc = new ProductDoc();
-                doc.setSpuId(Long.valueOf(spuId));
-                doc.setTenantId(product.get("tenantId") == null ? msg.getTenantId() : Long.valueOf(product.get("tenantId").toString()));
-                doc.setName((String) product.get("name"));
-                doc.setDescription((String) product.get("description"));
-                doc.setStatus(product.get("status") == null ? 1 : Integer.valueOf(product.get("status").toString()));
-                doc.setSalesCount(product.get("salesCount") != null ? ((Number) product.get("salesCount")).intValue() : 0);
-                esClient.index(i -> i.index("campus_product_spu").id(spuId).document(doc));
-                log.info("ES索引商品: spuId={}, name={}", spuId, doc.getName());
-            }
-        } catch (Exception e) {
-            log.error("数据同步失败: msgId={}", msg.getMessageId(), e);
+    private void project(Map<String, Object> row, String type, boolean canal, Long defaultTenant) throws Exception {
+        ProductDoc doc = new ProductDoc();
+        doc.setSpuId(Long.valueOf(row.get("id").toString()));
+        Object tenant = row.get(canal ? "tenant_id" : "tenantId");
+        doc.setTenantId(tenant == null ? defaultTenant : Long.valueOf(tenant.toString()));
+        doc.setName((String) row.get("name"));
+        doc.setDescription((String) row.get("description"));
+        Object status = row.get("status");
+        Object deleted = row.get(canal ? "is_deleted" : "isDeleted");
+        boolean tombstone = "DELETE".equals(type) || "1".equals(String.valueOf(deleted));
+        doc.setStatus(tombstone ? 0 : status == null ? 1 : Integer.valueOf(status.toString()));
+        Object sales = row.get(canal ? "sales_count" : "salesCount");
+        doc.setSalesCount(sales == null ? 0 : Integer.valueOf(sales.toString()));
+        Object revision = row.get(canal ? "projection_version" : "projectionVersion");
+        long version = (revision == null ? 0L : Long.parseLong(revision.toString())) + 1;
+        if ("DELETE".equals(type) && canal) version++;
+        final long externalVersion = version;
+        try {
+            esClient.index(i -> i.index("campus_product_spu").id(doc.getSpuId().toString())
+                    .version(externalVersion).versionType(co.elastic.clients.elasticsearch._types.VersionType.ExternalGte)
+                    .document(doc));
+        } catch (co.elastic.clients.elasticsearch._types.ElasticsearchException exception) {
+            if (exception.status() != 409) throw exception;
+            log.debug("Ignored stale product projection id={}, version={}", doc.getSpuId(), version);
         }
     }
 }

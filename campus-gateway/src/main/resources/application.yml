@@ -45,6 +45,12 @@ spring:
           uri: lb://campus-settlement
           predicates:
             - Path=/api/v1/settlement/**
+        - id: campus-search-stream
+          uri: lb://campus-search
+          predicates:
+            - Path=/api/v1/search/product/stream
+          metadata:
+            response-timeout: -1
         - id: campus-search
           uri: lb://campus-search
           predicates:

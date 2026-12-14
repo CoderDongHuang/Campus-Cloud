@@ -8,10 +8,19 @@ spring:
       port: 6379
       password: ${REDIS_PASSWORD}
   rabbitmq:
-    host: localhost
-    port: 5672
-    username: guest
+    host: ${MQ_HOST:localhost}
+    port: ${MQ_PORT:5672}
+    username: ${MQ_USERNAME:guest}
     password: ${MQ_PASSWORD}
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 5s
 
 management:
   endpoints:
