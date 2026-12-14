@@ -3,8 +3,10 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import ServiceFeedback from '@/components/ServiceFeedback.vue'
 const router = useRouter()
+const route = useRoute()
 const contactDetail = ref<any>(null)
 const showContact = ref(false)
 const submittedRequest = ref<any>(null)
@@ -260,7 +262,12 @@ const statusText: Record<string, string> = {
   PENDING_QUOTE: '待报价', PENDING_PAYMENT: '待支付', OPEN: '待派单', ASSIGNED: '待师傅响应', ACCEPTED: '待到场',
   IN_PROGRESS: '维修中', WAIT_CONFIRM: '待验收', REWORK: '待返修', COMPLETED: '已完成',
 }
-onMounted(load)
+onMounted(async () => {
+  await load()
+  if (typeof route.query.requestId === 'string' && /^\d+$/.test(route.query.requestId)) {
+    await contacts(route.query.requestId)
+  }
+})
 </script>
 
 <template>
@@ -333,6 +340,7 @@ onMounted(load)
       <template #value>
         <div class="actions">
           <van-button size="small" @click="contacts(String(request.id))">联系人与详情</van-button>
+          <van-button v-if="!isWorker && request.status === 'COMPLETED' && request.workerId" size="small" type="primary" @click="contacts(String(request.id))">评价与打赏</van-button>
           <van-button v-if="!isWorker && request.status === 'PENDING_PAYMENT'" size="small" type="primary" :disabled="busy" @click="simulatePayment(request.id)">确认支付</van-button>
           <template v-if="isWorker">
             <van-button v-if="request.status === 'ASSIGNED'" size="small" type="primary" :disabled="busy" @click="workerAction(request.id, 'accept')">响应</van-button>
@@ -349,7 +357,7 @@ onMounted(load)
       </template>
     </van-cell>
     <van-empty v-if="!requests.length" description="暂无报修记录" />
-    <van-popup v-model:show="showContact" position="bottom" round closeable>
+    <van-popup v-model:show="showContact" position="bottom" round closeable :style="{ maxHeight: '90vh' }" safe-area-inset-bottom>
       <van-cell-group v-if="contactDetail" title="报修联系人" style="padding:25px 0">
         <van-cell title="报修单号" :value="contactDetail.request.requestNo" />
         <van-cell title="故障标题" :value="contactDetail.request.title" />
@@ -367,6 +375,8 @@ onMounted(load)
         <van-cell v-if="contactDetail.request.workerId" :title="isWorker ? '联系学生' : '联系师傅'" is-link @click="chat" />
         <van-cell title="查看报修记录" is-link @click="viewRecords" />
       </van-cell-group>
+      <ServiceFeedback v-if="showContact && !isWorker && contactDetail?.request.status === 'COMPLETED' && contactDetail.request.workerId"
+        :key="contactDetail.request.id" :order-id="contactDetail.request.id" :worker-name="contactDetail.workerContact?.nickname" />
     </van-popup>
     <p class="note">自费报修由学校核定费用，报价确认后可支付并等待派单。</p>
   </div>

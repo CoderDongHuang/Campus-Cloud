@@ -29,8 +29,33 @@ public class SettlementService {
     private final SettlementConfigMapper configMapper;
     private final WalletLedgerMapper ledgerMapper;
     private final PayoutChannel payoutChannel;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public String payoutProvider() { return payoutChannel.name(); }
+
+    public java.util.Map<String, Object> incomeBills(java.time.LocalDate from, java.time.LocalDate to, int page, int size) {
+        com.sharecampus.common.security.AccessGuard.requireRole("WORKER");
+        if (from == null || to == null || to.isBefore(from) || page < 1 || page > 100000 || size < 1 || size > 100)
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        Long tenantId = com.sharecampus.common.security.AccessGuard.tenantId();
+        Long userId = com.sharecampus.common.security.AccessGuard.userId();
+        String filter = " WHERE l.tenant_id=? AND l.user_id=? AND l.is_deleted=0 AND l.type='AVAILABLE'"
+                + " AND l.create_time>=? AND l.create_time<?";
+        Object[] parameters = {tenantId, userId, from.atStartOfDay(), to.plusDays(1).atStartOfDay()};
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger l" + filter, Long.class, parameters);
+        var entries = jdbc.queryForList("""
+                SELECT CONCAT('service-',l.id) AS id,s.order_no AS orderNo,l.amount AS amount,
+                       l.create_time AS occurredAt,'服务收入' AS title
+                FROM wallet_ledger l LEFT JOIN settlement_order s
+                  ON s.tenant_id=l.tenant_id AND s.user_id=l.user_id AND s.is_deleted=0
+                     AND l.event_key=CONCAT('SETTLE:',s.order_id)
+                """ + filter + " ORDER BY l.create_time DESC,l.id DESC LIMIT ? OFFSET ?",
+                tenantId, userId, from.atStartOfDay(), to.plusDays(1).atStartOfDay(), size, (long) (page - 1) * size);
+        var summary = incomeSummary("day", from, to);
+        return java.util.Map.of("serviceAmount", summary.get("serviceAmount"), "tipAmount", summary.get("tipAmount"),
+                "totalAmount", summary.get("totalAmount"), "total", total == null ? 0 : total, "entries", entries,
+                "from", from, "to", to);
+    }
 
     public java.util.Map<String, Object> incomeSummary(String period, java.time.LocalDate from, java.time.LocalDate until) {
         com.sharecampus.common.security.AccessGuard.requireRole("WORKER");

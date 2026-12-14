@@ -22,6 +22,7 @@ const router = createRouter({
     { path: '/worker/orders', component: () => import('@/views/worker/Orders.vue'), meta: { title: '工单' } },
     { path: '/worker/maintenance', component: () => import('@/views/student/Maintenance.vue'), meta: { title: '维修工单' } },
     { path: '/worker/income', component: () => import('@/views/worker/Income.vue'), meta: { title: '收入' } },
+    { path: '/worker/income/bills', component: () => import('@/views/worker/Bills.vue'), meta: { title: '收入账单' } },
     { path: '/worker/profile', component: () => import('@/views/student/Profile.vue'), meta: { title: '我的' } },
   ],
 })

@@ -106,6 +106,35 @@ class SettlementFlowIntegrationTest {
         for (String period : List.of("day", "month", "year"))
             assertEquals(0, new BigDecimal("90").compareTo((BigDecimal) service.incomeSummary(period,null,null).get("totalAmount")));
     }
+    @Test void incomeBillsPageServiceEntriesAndKeepTipsAggregated() {
+        identity(7L, 3L, "WORKER");
+        jdbc.update("INSERT INTO settlement_order (id,tenant_id,order_id,order_no,user_id,total_amount,platform_commission,worker_amount,status) VALUES "
+                + "(1,3,101,'ORD-101',7,100,15,85,'SETTLED'),(2,3,102,'ORD-102',7,20,3,17,'SETTLED')");
+        jdbc.update("INSERT INTO wallet_ledger (id,tenant_id,user_id,event_key,type,amount,available_after,frozen_after,pending_after,create_time) VALUES "
+                + "(1,3,7,'SETTLE:101','AVAILABLE',85,85,0,0,'2026-12-01 00:00:00'),"
+                + "(2,3,7,'SETTLE:102','AVAILABLE',17,102,0,0,'2026-12-31 23:59:59'),"
+                + "(3,3,7,'TIP:private-payment','TIP',5,107,0,0,'2026-12-31 23:59:59'),"
+                + "(4,3,7,'SETTLE:103','AVAILABLE',1,108,0,0,'2027-01-01 00:00:00'),"
+                + "(5,4,7,'SETTLE:104','AVAILABLE',99,99,0,0,'2026-12-01 00:00:00'),"
+                + "(6,3,8,'SETTLE:105','AVAILABLE',99,99,0,0,'2026-12-01 00:00:00')");
+        var from = java.time.LocalDate.of(2026, 12, 1);
+        var to = java.time.LocalDate.of(2026, 12, 31);
+        var first = service.incomeBills(from, to, 1, 1);
+        assertEquals(2L, first.get("total"));
+        assertEquals(0, new BigDecimal("107").compareTo((BigDecimal) first.get("totalAmount")));
+        assertEquals(0, new BigDecimal("5").compareTo((BigDecimal) first.get("tipAmount")));
+        var entries = (List<?>) first.get("entries");
+        assertEquals(1, entries.size());
+        assertEquals("ORD-102", ((Map<?, ?>) entries.get(0)).get("orderNo"));
+        var second = (List<?>) service.incomeBills(from, to, 2, 1).get("entries");
+        assertEquals("ORD-101", ((Map<?, ?>) second.get(0)).get("orderNo"));
+        assertFalse(first.toString().contains("private-payment"));
+        assertTrue(((List<?>) service.incomeBills(from, to, 3, 1).get("entries")).isEmpty());
+        assertThrows(BizException.class, () -> service.incomeBills(to, from, 1, 30));
+        assertThrows(BizException.class, () -> service.incomeBills(from, to, 0, 30));
+        identity(7L, 3L, "STUDENT");
+        assertThrows(BizException.class, () -> service.incomeBills(from, to, 1, 30));
+    }
     @Test void boundWithdrawalsFreezeOnceAndApprovalWaitsForActualPayout() {
         seedWallet();
         identity(7L,3L,"WORKER");

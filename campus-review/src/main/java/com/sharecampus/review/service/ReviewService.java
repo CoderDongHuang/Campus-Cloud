@@ -39,13 +39,14 @@ public class ReviewService {
 
     @Transactional
     public void submit(OrderReview review) {
+        com.sharecampus.common.security.AccessGuard.requireRole("STUDENT");
         if (review.getOrderId() == null || review.getRating() == null || review.getRating() < 1 || review.getRating() > 5
                 || review.getContent() != null && review.getContent().length() > 500) {
             throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.PARAM_ERROR);
         }
         var response = orderClient.reviewInfo(review.getOrderId());
-        var order = response.getData();
-        if (response.getCode() != 200 || order == null || !"COMPLETED".equals(order.get("status"))
+        var order = response == null ? null : response.getData();
+        if (response == null || response.getCode() != 200 || order == null || !"COMPLETED".equals(order.get("status"))
                 || !com.sharecampus.common.security.AccessGuard.userId().toString().equals(String.valueOf(order.get("userId")))
                 || order.get("workerId") == null) {
             throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.FORBIDDEN);

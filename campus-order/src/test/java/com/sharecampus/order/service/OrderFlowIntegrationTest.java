@@ -345,6 +345,23 @@ class OrderFlowIntegrationTest {
         assertEquals(11, ((List<?>) detail.get("logs")).size());
     }
 
+    @Test void maintenanceFeedbackUsesSharedIdentityAndEnforcesOwnerAndTenant() {
+        seedMaintenanceAssets();
+        var repair = createMaintenance("feedback-request-001", 201L);
+        jdbc.update("UPDATE maintenance_request SET worker_id=9,status='COMPLETED' WHERE id=?", repair.getId());
+        var feedback = service.reviewInfo(repair.getId(), 7L);
+        assertEquals(repair.getId(), feedback.getOrderId());
+        assertEquals(repair.getRequestNo(), feedback.getOrderNo());
+        assertEquals(9L, feedback.getWorkerId());
+        assertEquals("COMPLETED", feedback.getStatus());
+        identity(8L, 3L, "STUDENT");
+        assertThrows(BizException.class, () -> service.reviewInfo(repair.getId(), 8L));
+        identity(7L, 4L, "STUDENT");
+        assertThrows(BizException.class, () -> service.reviewInfo(repair.getId(), 7L));
+        identity(7L, 3L, "STUDENT");
+        seed("COMPLETED");
+        assertEquals("ORD-1", service.reviewInfo(1L, 7L).getOrderNo());
+    }
     @Test void maintenanceEnforcesTenantOwnerAndRoleAndRequestIdempotency() {
         seedMaintenanceAssets();
         var repair = createMaintenance("idempotent-request-01", 201L);
