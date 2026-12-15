@@ -293,7 +293,8 @@ onMounted(async () => {
     </van-form>
 
     <div v-if="isWorker" class="worker-evidence">
-      <van-cell title="我的设备巡检任务" />
+      <details name="tools"><summary>设备巡检（{{ inspectionTasks.length }}）</summary>
+      <van-cell v-if="!inspectionTasks.length" title="暂无巡检任务" />
       <van-cell v-for="row in inspectionTasks" :key="row.task.id" :title="`${row.assetCode} · ${row.assetName}`" :label="`${row.task.scheduledOn} · ${row.task.status}`">
         <template #right-icon><van-button v-if="row.task.status === 'PENDING'" size="small" type="primary" @click="openInspectionTask(row)">填写巡检</van-button></template>
       </van-cell>
@@ -306,7 +307,8 @@ onMounted(async () => {
         <van-button block type="primary" :loading="busy" @click="submitInspectionTask">提交巡检结果</van-button>
         <van-button block plain @click="activeInspectionTask = null">取消</van-button>
       </van-cell-group>
-      <van-cell title="我的排班、技能与服务区域" />
+      </details>
+      <details name="tools"><summary>排班、请假与维修区域</summary>
       <van-cell-group inset>
         <van-field label="工作日"><template #input><div class="weekday-options"><van-checkbox-group v-model="selectedWeekdays" direction="horizontal"><van-checkbox v-for="day in weekdays" :key="day.day" :name="day.day">{{ day.label }}</van-checkbox></van-checkbox-group></div></template></van-field>
         <van-field v-model="scheduleStart" type="time" label="开始时间" />
@@ -327,6 +329,8 @@ onMounted(async () => {
       <van-cell v-for="schedule in workerScheduling.schedules" :key="schedule.id" :title="`${weekdays[schedule.dayOfWeek - 1]?.label} ${schedule.startTime.slice(0, 5)}–${schedule.endTime.slice(0, 5)}`" :label="`${schedule.validFrom} 至 ${schedule.validUntil}`" />
       <van-cell v-for="skill in workerScheduling.skills" :key="skill.id" :title="skill.skillCode" :label="`技能状态：${skill.status}`" />
       <van-cell v-for="leave in workerScheduling.leaves" :key="leave.id" :title="leave.reason" :label="`${formatDateTime(leave.startsAt)} 至 ${formatDateTime(leave.endsAt)} · ${leave.status}`" />
+      </details>
+      <details name="tools"><summary>现场签到、维修记录与材料</summary>
       <van-field v-model="checkinNote" label="签到说明" /><div class="upload-row"><span>到场照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('checkinPhoto', item)" /></div>
       <van-field v-model="resultText" label="维修结果" /><div class="upload-row"><span>维修前照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('beforePhotos', item)" /></div>
       <div class="upload-row"><span>维修后照片</span><van-uploader :max-count="1" :after-read="item => uploadEvidence('afterPhotos', item)" /></div>
@@ -334,6 +338,7 @@ onMounted(async () => {
       <van-field label="材料"><template #input><select v-model="selectedMaterialId"><option value="">选择维修材料</option><option v-for="material in materials" :key="material.id" :value="material.id">{{ material.name }} · 库存 {{ material.stockQuantity }} {{ material.unit }}</option></select></template></van-field>
       <van-field v-model.number="materialQuantity" type="number" label="材料数量" />
       <van-field v-model="materialNote" label="材料说明" maxlength="500" placeholder="可选" />
+      </details>
     </div>
 
     <div ref="records"><van-cell title="报修记录" class="section-title" /></div>
@@ -384,6 +389,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+summary { padding:14px 16px; font-size:14px; cursor:pointer; color:#245b53; border-bottom:1px solid #edf1ef; }
+details[open] summary { font-weight:600; background:#eef7f4; }
+
 .submitted-result{margin:16px;padding:18px;border-radius:12px;background:#e4f2ed;color:#215d50}.submitted-result p{font-size:13px;margin:10px 0;line-height:1.7}
 .maintenance-page{min-height:100vh;background:#f7f8fa;padding-bottom:28px}.form-card{padding:12px 0}.submit{width:calc(100% - 32px);margin:14px auto}.worker-evidence{padding:8px 0;background:#fff}.upload-row{display:flex;align-items:center;gap:16px;padding:10px 16px;color:#323233;font-size:14px}.section-title{margin-top:14px;font-weight:600}.actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}.note{margin:16px;color:#7a7f87;font-size:12px;text-align:center}.weekday-options,.area-options{width:100%;max-height:180px;overflow:auto}.area-options :deep(.van-checkbox){margin:8px 0}select{width:100%;border:0;background:transparent;color:#323233;padding:4px}
 </style>

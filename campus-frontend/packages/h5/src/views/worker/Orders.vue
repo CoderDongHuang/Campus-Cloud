@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Maintenance from '@/views/student/Maintenance.vue'
 import { showFailToast, showSuccessToast } from 'vant'
@@ -7,8 +7,14 @@ import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'
 const router = useRouter()
 const route = useRoute()
-const orderType = ref(route.query.type === 'maintenance' ? 'maintenance' : 'service')
-const pool = ref(true)
+const orderType = computed(() => {
+  if (route.query.type === 'maintenance') return 'maintenance'
+  return route.query.type === 'tasks' ? 'tasks' : 'pool'
+})
+const pool = computed(() => orderType.value === 'pool')
+function selectTab(type:string | number) {
+  router.replace({path:'/worker/orders', query:type === 'pool' ? {} : {type}})
+}
 const orders = ref<any[]>([])
 const page = ref(1)
 const loading = ref(false)
@@ -36,15 +42,20 @@ async function accept(orderNo: string) {
   catch (error: any) { showFailToast(error.message || '接单失败') }
   finally { busy.value = '' }
 }
-onMounted(() => load(true))
+watch(orderType, type => {
+  if (type !== 'maintenance') load(true)
+  else generation++
+}, {immediate:true})
 </script>
 <template>
   <div>
-    <van-nav-bar title="工单" left-arrow @click-left="router.push('/worker')" />
-    <van-tabs v-model:active="orderType"><van-tab title="服务工单" name="service" /><van-tab title="校园维修" name="maintenance" /></van-tabs>
+    <van-tabs :active="orderType" @change="selectTab">
+      <van-tab title="待接工单" name="pool" />
+      <van-tab title="我的任务" name="tasks" />
+      <van-tab title="校园维修" name="maintenance" />
+    </van-tabs>
     <Maintenance v-if="orderType === 'maintenance'" embedded />
     <template v-else>
-    <van-tabs @change="(name: string | number) => { pool = name === 0; load(true) }"><van-tab title="待接工单池" /><van-tab title="我的任务" /></van-tabs>
     <article v-for="order in orders" :key="order.orderNo" class="order-card">
       <button class="order-info" @click="router.push(`/worker/orders/${order.orderNo}`)">
         <strong>{{ order.serviceName?.replace(/[（(]演示[）)]/g, '') || '服务预约' }} · {{ order.skuName || '待确认规格' }}</strong>
