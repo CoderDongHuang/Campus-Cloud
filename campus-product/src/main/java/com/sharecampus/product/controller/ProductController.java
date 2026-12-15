@@ -59,6 +59,12 @@ public class ProductController {
     }
 
     // ===== 后台管理 =====
+    @PostMapping("/admin/campus-services")
+    public Result<ProductSpu> publish(@RequestBody ProductCommandService.CampusService service) {
+        requireAdmin();
+        return Result.success(productCommandService.publish(service));
+    }
+
     @PostMapping("/admin/categories")
     public Result<ProductCategory> saveCategory(@RequestBody ProductCategory category) {
         requireAdmin();

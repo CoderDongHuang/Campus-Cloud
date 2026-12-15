@@ -3,6 +3,36 @@ import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
 import { ElMessage } from 'element-plus'
 
+const templates = [
+  { name:'自行车维修', description:'校内自行车检修，请填写车型和故障情况。', specs:['补胎','刹车调试','链条调试'] },
+  { name:'校园代取', description:'从校内指定地点取件并送至服务地址，请填写取件地点和物品信息。', specs:['小件代取','中件代取','多件代取'] },
+  { name:'自定义服务', description:'按时长预约校内协助，请写明任务内容、范围和完成要求。', specs:['协助 30 分钟','协助 60 分钟','协助 120 分钟'] },
+]
+const publishing = ref(false)
+const campusDialog = ref(false)
+const campusForm = ref<{name:string, description:string, options:{name:string,price?:number,stock:number,duration:number}[]}>({name:'', description:'', options:[]})
+function prepare(template:typeof templates[number]) {
+  campusForm.value = {
+    name:template.name, description:template.description,
+    options:template.specs.map((name,index) => ({name, stock:10, duration:template.name === '自定义服务' ? [30,60,120][index] : 30})),
+  }
+  campusDialog.value = true
+}
+async function publish() {
+  if (publishing.value) return
+  if (!campusForm.value.description.trim() || campusForm.value.options.some(item => !item.name.trim() || !item.price || !item.stock || !item.duration)) {
+    return ElMessage.warning('请填写服务说明、规格名称、价格、库存和时长')
+  }
+  publishing.value = true
+  try {
+    await http.post('/product/admin/campus-services', campusForm.value)
+    campusDialog.value = false
+    keyword.value = ''
+    await Promise.all([fetchCategories(), fetchSpu()])
+    ElMessage.success('服务已上架')
+  } catch (error:any) { ElMessage.error(error.message || '上架失败') }
+  finally { publishing.value = false }
+}
 const categories = ref<any[]>([])
 const spuList = ref<any[]>([])
 const loading = ref(false)
@@ -67,6 +97,19 @@ onMounted(() => { fetchCategories(); fetchSpu() })
 <template>
   <div>
     <div class="page-header"><h2>商品管理</h2><div><el-button @click="categoryDialog=true">新增类目</el-button><el-button type="primary" @click="dialogVisible = true">+ 新建商品</el-button></div></div>
+    <div class="toolbar">校园服务模板
+      <el-button v-for="item in templates" :key="item.name" @click="prepare(item)">{{ item.name }}</el-button>
+    </div>
+    <el-dialog v-model="campusDialog" :title="'上架' + campusForm.name" width="780px">
+      <el-input v-model="campusForm.description" type="textarea" maxlength="300" placeholder="服务说明" />
+      <el-table :data="campusForm.options">
+        <el-table-column label="规格" width="200"><template #default="{row}"><el-input v-model="row.name" maxlength="40" /></template></el-table-column>
+        <el-table-column label="价格（元）"><template #default="{row}"><el-input-number v-model="row.price" :min="0.01" :max="99999" :precision="2" :controls="false" /></template></el-table-column>
+        <el-table-column label="库存"><template #default="{row}"><el-input-number v-model="row.stock" :min="1" :precision="0" /></template></el-table-column>
+        <el-table-column label="时长（分钟）"><template #default="{row}"><el-input-number v-model="row.duration" :min="1" :max="1440" :precision="0" /></template></el-table-column>
+      </el-table>
+      <template #footer><el-button type="primary" :loading="publishing" @click="publish">确认上架</el-button></template>
+    </el-dialog>
     <el-row :gutter="20">
       <el-col :span="6">
         <el-card header="服务类目">

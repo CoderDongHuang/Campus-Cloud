@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import Maintenance from '@/views/student/Maintenance.vue'
 import { showFailToast, showSuccessToast } from 'vant'
 import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'
 const router = useRouter()
+const route = useRoute()
+const orderType = ref(route.query.type === 'maintenance' ? 'maintenance' : 'service')
 const pool = ref(true)
 const orders = ref<any[]>([])
 const page = ref(1)
@@ -38,6 +41,9 @@ onMounted(() => load(true))
 <template>
   <div>
     <van-nav-bar title="工单" left-arrow @click-left="router.push('/worker')" />
+    <van-tabs v-model:active="orderType"><van-tab title="服务工单" name="service" /><van-tab title="校园维修" name="maintenance" /></van-tabs>
+    <Maintenance v-if="orderType === 'maintenance'" embedded />
+    <template v-else>
     <van-tabs @change="(name: string | number) => { pool = name === 0; load(true) }"><van-tab title="待接工单池" /><van-tab title="我的任务" /></van-tabs>
     <article v-for="order in orders" :key="order.orderNo" class="order-card">
       <button class="order-info" @click="router.push(`/worker/orders/${order.orderNo}`)">
@@ -54,6 +60,7 @@ onMounted(() => load(true))
     </article>
     <van-empty v-if="!loading && !orders.length" description="暂无工单" />
     <van-button v-if="!finished" block :loading="loading" @click="load()">加载更多</van-button>
+    </template>
   </div>
 </template>
 <style scoped>
