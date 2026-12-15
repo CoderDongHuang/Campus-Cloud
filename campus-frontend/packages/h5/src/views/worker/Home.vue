@@ -6,7 +6,8 @@ import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 const wallet = ref<any>({ pendingAmount: 0, availableAmount: 0, totalEarned: 0 })
 const orders = ref<any[]>([])
 const recommendations = ref<any[]>([])
-const recommended = ref(true)
+const tab = ref('recommended')
+const recommended = computed(() => tab.value === 'recommended')
 const recommendationError = ref(false)
 const pendingOrders = computed(() => recommended.value && !recommendationError.value
   ? recommendations.value : orders.value.filter(order => order.status === 'PENDING_ACCEPT'))
@@ -60,37 +61,19 @@ onMounted(load)
     <van-loading v-if="loading" />
     <van-cell v-if="error" :title="error" value="重新加载" clickable @click="load" />
     <div class="wallet-card">
-      <div class="w-today">累计收入</div>
+      <div class="w-today">累计收入<button @click="$router.push('/worker/income')">收入与提现 ›</button></div>
       <div class="w-amount">¥{{ Number(wallet.totalEarned || 0).toFixed(2) }}</div>
       <div class="w-row">
         <span>待结算 ¥{{ Number(wallet.pendingAmount || 0).toFixed(2) }}</span>
         <span>可提现 ¥{{ Number(wallet.availableAmount || 0).toFixed(2) }}</span>
       </div>
     </div>
-    <div class="income-entry">
-      <van-cell title="收入与提现" label="查看到账统计、收入明细和提现进度" is-link to="/worker/income" />
-    </div>
-    <div class="quick-grid">
-      <button @click="$router.push('/worker/messages')">
-        <van-icon name="chat-o" size="25" /><span>消息与学生联系</span>
-      </button>
-      <button @click="$router.push('/worker/profile')">
-        <van-icon name="contact" size="25" /><span>我的资料与服务技能</span>
-      </button>
-      <button @click="$router.push('/worker/orders')">
-        <van-icon name="orders-o" size="25" /><span>待接工单池与任务</span>
-      </button>
-      <button @click="$router.push('/worker/orders?type=maintenance')">
-        <van-icon name="setting-o" size="25" /><span>校园维修工单</span>
-      </button>
-    </div>
-    <van-tabs>
-      <van-tab title="待接单">
-        <div class="ranking">
-          <van-button size="small" :type="recommended ? 'primary' : 'default'" @click="recommended=true">为我推荐</van-button>
-          <van-button size="small" :type="recommended ? 'default' : 'primary'" @click="recommended=false">最新发布</van-button>
-          <van-button size="small" plain @click="$router.push('/worker/orders')">全部工单</van-button>
-        </div>
+    <van-tabs v-model:active="tab">
+      <van-tab name="recommended" title="为我推荐" />
+      <van-tab name="latest" title="最新待接" />
+      <van-tab name="active" title="进行中" />
+    </van-tabs>
+    <template v-if="tab !== 'active'">
         <p v-if="recommended && recommendationError" class="o-detail">推荐暂时不可用，已显示最新工单</p>
         <div v-for="order in pendingOrders" :key="order.orderNo" class="order-card" @click="$router.push('/worker/orders/' + order.orderNo)">
           <div class="order-main">
@@ -106,9 +89,9 @@ onMounted(load)
             <van-button size="small" round type="primary" :loading="busy === order.orderNo" :disabled="!!busy" @click.stop="updateOrder(order.orderNo, 'accept')">接单</van-button>
           </div>
         </div>
-        <van-empty v-if="!loading && !pendingOrders.length" :description="recommended ? '暂无可推荐的预约，可查看全部工单' : '暂无新工单'" />
-      </van-tab>
-      <van-tab title="进行中">
+        <van-empty v-if="!loading && !pendingOrders.length" :description="recommended ? '暂无推荐，请查看最新待接' : '暂无新工单'" />
+    </template>
+    <template v-else>
         <div v-for="order in activeOrders" :key="order.orderNo" class="order-card" @click="$router.push('/worker/orders/' + order.orderNo)">
           <div class="order-main">
             <div class="o-name">{{ order.serviceName?.replace(/[（(]演示[）)]/g, '') || '服务预约' }} · {{ order.skuName || '待确认规格' }}</div>
@@ -122,9 +105,11 @@ onMounted(load)
           </div>
         </div>
         <van-empty v-if="!loading && !activeOrders.length" description="暂无进行中的工单" />
-      </van-tab>
-    </van-tabs>
+    </template>
   </div>
 </template>
 <style scoped>
-.ranking { display:flex; gap:10px; padding:14px 0 4px; }.ranking button:last-child { margin-left:auto; }.page{padding-bottom:50px}.wallet-card{margin:16px;padding:24px;background:linear-gradient(135deg,#1565C0,#1976D2);border-radius:16px;color:#fff}.w-today{font-size:13px;opacity:.8}.w-amount{font-size:36px;font-weight:700;margin:4px 0}.w-row{display:flex;gap:24px;font-size:12px;opacity:.7}.income-entry{margin:0 16px;border-radius:14px;overflow:hidden}.quick-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 16px 18px}.quick-grid button{min-height:92px;border:0;border-radius:14px;background:#fff;color:#356d63;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-size:12px}.order-card{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 16px;padding:15px;background:#fff;border-radius:12px}.order-main{min-width:0;flex:1}.order-side{display:flex;flex-direction:column;align-items:flex-end;gap:10px}.o-name{font-weight:600}.o-detail{color:#718189;font-size:12px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.o-price{color:#FF6B6B;font-weight:600}</style>
+.page { max-width:760px; margin:auto; padding-top:1px; }
+.w-today { display:flex; align-items:center; justify-content:space-between; font-size:14px; }
+.w-today button { background:#ffffff24; color:white; padding:9px 12px; border:none; border-radius:20px; }
+.wallet-card{margin:16px;padding:24px;background:linear-gradient(135deg,#1565C0,#1976D2);border-radius:16px;color:#fff}.w-amount{font-size:36px;font-weight:700;margin:4px 0}.w-row{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;opacity:.9}.order-card{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 16px;padding:15px;background:#fff;border-radius:12px}.order-main{min-width:0;flex:1}.order-side{display:flex;flex-direction:column;align-items:flex-end;gap:10px}.o-name{font-weight:600}.o-detail{color:#718189;font-size:12px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.o-price{color:#FF6B6B;font-weight:600}</style>
