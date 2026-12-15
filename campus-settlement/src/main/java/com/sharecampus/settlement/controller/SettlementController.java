@@ -75,16 +75,11 @@ public class SettlementController {
         return Result.success(settlementService.incomeSummary(period, from, until));
     }
 
+    public record WithdrawalInput(BigDecimal amount, Long accountId, String requestId, String remark) {}
+
     @PostMapping("/withdraw")
-    public Result<WithdrawApply> withdraw(@RequestBody Map<String, Object> body, @RequestHeader("X-User-Id") Long userId) {
-        try {
-            BigDecimal amount = new BigDecimal(body.get("amount").toString());
-            Long accountId = Long.valueOf(body.get("accountId").toString());
-            return Result.success(payoutAccounts.withdraw(amount, accountId, (String) body.get("requestId")));
-        } catch (NullPointerException | NumberFormatException failure) {
-            throw new com.sharecampus.common.core.exception.BizException(com.sharecampus.common.core.exception.ErrorCode.PARAM_ERROR,
-                    "请填写提现金额并选择收款账户");
-        }
+    public Result<WithdrawApply> withdraw(@RequestBody WithdrawalInput input) {
+        return Result.success(payoutAccounts.withdraw(input.amount(), input.accountId(), input.requestId(), input.remark()));
     }
 
     @GetMapping("/ledger")

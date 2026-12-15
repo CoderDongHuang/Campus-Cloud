@@ -53,7 +53,15 @@ public class PayoutAccountService {
 
     @Transactional
     public WithdrawApply withdraw(BigDecimal amount, Long accountId, String requestId) {
+        return withdraw(amount, accountId, requestId, null);
+    }
+
+    @Transactional
+    public WithdrawApply withdraw(BigDecimal amount, Long accountId, String requestId, String remark) {
         AccessGuard.requireRole("WORKER");
+        String normalizedRemark = remark == null ? "" : remark.trim();
+        if (normalizedRemark.length() > 200)
+            throw new BizException(ErrorCode.PARAM_ERROR, "提现备注最多 200 个字符");
         if (accountId == null || requestId == null || !requestId.matches("[a-zA-Z0-9-]{16,64}"))
             throw new BizException(ErrorCode.PARAM_ERROR, "请选择收款账户");
         wallets.ensureWallet(AccessGuard.userId(), AccessGuard.tenantId());
@@ -71,13 +79,16 @@ public class PayoutAccountService {
             WithdrawApply existing = withdrawals.selectById(Long.valueOf(previous.get(0).get("id").toString()));
             if (!accountId.equals(existing.getPayoutAccountId()))
                 throw new BizException(ErrorCode.PARAM_ERROR, "重复请求的收款账户不一致");
+            if (!normalizedRemark.equals(existing.getApplyRemark() == null ? "" : existing.getApplyRemark()))
+                throw new BizException(ErrorCode.PARAM_ERROR, "重复请求的提现备注不一致");
             existing.setRecipientAccount(masked(existing.getRecipientAccount()));
             return existing;
         }
         WithdrawApply apply = settlements.applyWithdraw(AccessGuard.userId(), amount);
-        jdbc.update("UPDATE withdraw_apply SET payout_method=?,recipient_name=?,recipient_account=?,bank_name=?,request_id=?,payout_account_id=? WHERE id=? AND tenant_id=?",
+        jdbc.update("UPDATE withdraw_apply SET payout_method=?,recipient_name=?,recipient_account=?,bank_name=?,request_id=?,payout_account_id=?,apply_remark=? WHERE id=? AND tenant_id=?",
                 account.get("method"), account.get("recipient_name"), account.get("account"), account.get("bank_name"),
-                requestId, accountId, apply.getId(), AccessGuard.tenantId());
+                requestId, accountId, normalizedRemark, apply.getId(), AccessGuard.tenantId());
+        apply.setApplyRemark(normalizedRemark);
         apply.setPayoutMethod(account.get("method").toString());
         apply.setRecipientName(account.get("recipient_name").toString());
         apply.setRecipientAccount(masked(account.get("account").toString()));

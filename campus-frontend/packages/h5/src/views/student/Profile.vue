@@ -8,6 +8,7 @@ import ImageCropper from '@/components/ImageCropper.vue'
 import ServiceFeedback from '@/views/worker/ServiceFeedback.vue'
 import Skills from '@/views/worker/Skills.vue'
 import PayoutAccounts from '@/components/PayoutAccounts.vue'
+import PasswordInput from '@shared/components/PasswordInput.vue'
 const worker = useRoute().path.startsWith('/worker')
 const profile = ref<any>({})
 const school = ref<any>(null)
@@ -158,9 +159,36 @@ onUnmounted(() => { for (const url of urls) URL.revokeObjectURL(url) })
     <van-cell-group v-if="school" inset title="学校同步资料"><van-cell title="姓名" :value="school.realName" /><van-cell title="学号" :value="school.personNo" /><van-cell title="宿舍" :value="[school.campusName,school.buildingName,school.roomNumber].filter(Boolean).join(' ') || '未分配'" /><van-cell title="身份状态" :value="school.academicStatus === 'ACTIVE' ? '在校' : '已停用'" /></van-cell-group>
     <van-cell-group v-if="worker" inset title="工作服务"><van-cell title="校园维修工单" is-link to="/worker/maintenance" /><van-cell title="消息与客服" is-link to="/worker/messages" /><van-cell title="退出登录" @click="logout" /></van-cell-group>
     <van-cell-group v-else inset title="校园服务"><van-cell title="地址簿" is-link to="/student/addresses" /><van-cell title="校园报修" is-link to="/student/maintenance" /><van-cell title="消息与客服" is-link to="/student/messages" /><van-cell title="退出登录" @click="logout" /></van-cell-group>
-    <van-popup v-model:show="editing" round position="bottom" closeable><div class="settings"><h2>修改昵称</h2><van-field v-model="nickname" label="昵称" maxlength="40" /><van-button block type="primary" :loading="busy" @click="saveNickname">保存昵称</van-button></div></van-popup>
-    <van-popup v-model:show="phoneEditing" round position="bottom" closeable><div class="settings"><h2>修改手机号</h2><van-field v-model="phone" label="新手机号" type="tel" maxlength="11" /><van-field v-model="password" label="当前密码" type="password" autocomplete="current-password" /><van-field v-model="code" label="验证码" maxlength="6"><template #button><van-button size="small" :loading="smsBusy" @click="sendCode">获取验证码</van-button></template></van-field><p class="hint">{{ smsHint }}</p><van-button block type="primary" :loading="busy" @click="savePhone">保存手机号</van-button></div></van-popup>
-    <van-popup v-model:show="passwordEditing" round position="bottom" closeable><div class="settings"><h2>修改密码</h2><van-field v-model="oldPassword" label="当前密码" type="password" autocomplete="current-password" /><van-field v-model="newPassword" label="新密码" type="password" autocomplete="new-password" /><van-field v-model="confirmPassword" label="确认新密码" type="password" autocomplete="new-password" /><p class="hint">至少 8 个字符，最多 72 字节。修改后所有设备需重新登录。</p><van-button block type="primary" :loading="busy" @click="savePassword">确认修改密码</van-button></div></van-popup>
+    <van-popup v-model:show="editing" round position="bottom" closeable>
+      <div class="settings">
+        <h2>修改昵称</h2>
+        <van-field v-model="nickname" label="昵称" maxlength="40" />
+        <p class="hint">昵称为 1–40 个字符，可使用中文、字母和数字。</p>
+        <van-button block type="primary" :loading="busy" @click="saveNickname">保存昵称</van-button>
+      </div>
+    </van-popup>
+    <van-popup v-model:show="phoneEditing" round position="bottom" closeable>
+      <div v-if="phoneEditing" class="settings">
+        <h2>修改手机号</h2>
+        <van-field v-model="phone" label="新手机号" type="tel" maxlength="11" />
+        <p class="hint">请输入可接收验证码的 11 位手机号。</p>
+        <van-field label="当前密码"><template #input><PasswordInput v-model="password" label="当前密码" autocomplete="current-password" placeholder="填写登录密码" /></template></van-field>
+        <van-field v-model="code" label="验证码" maxlength="6"><template #button><van-button size="small" :loading="smsBusy" @click="sendCode">获取验证码</van-button></template></van-field>
+        <p v-if="smsHint" class="hint">{{ smsHint }}</p>
+        <van-button block type="primary" :loading="busy" @click="savePhone">保存手机号</van-button>
+      </div>
+    </van-popup>
+    <van-popup v-model:show="passwordEditing" round position="bottom" closeable>
+      <div v-if="passwordEditing" class="settings">
+        <h2>修改密码</h2>
+        <van-field label="当前密码"><template #input><PasswordInput v-model="oldPassword" label="当前密码" autocomplete="current-password" /></template></van-field>
+        <van-field label="新密码"><template #input><PasswordInput v-model="newPassword" label="新密码" autocomplete="new-password" /></template></van-field>
+        <p class="hint">新密码至少 8 个字符，最多 72 字节。建议组合大小写字母、数字和特殊字符。</p>
+        <van-field label="确认新密码"><template #input><PasswordInput v-model="confirmPassword" label="确认新密码" autocomplete="new-password" /></template></van-field>
+        <p class="hint">再次输入相同的新密码。修改后所有设备需重新登录。</p>
+        <van-button block type="primary" :loading="busy" @click="savePassword">确认修改密码</van-button>
+      </div>
+    </van-popup>
   </div>
 </template>
 <style scoped>

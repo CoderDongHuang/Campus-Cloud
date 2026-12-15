@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from '@shared/utils/request'
 import { appUrl } from '@shared/utils/navigation'
+import PasswordInput from '@shared/components/PasswordInput.vue'
 
 const router = useRouter()
 const schoolEnabled = ref(false)
@@ -189,7 +190,8 @@ onMounted(async () => {
         <p class="role-desc">{{ currentRole.sub }}</p>
 
         <input v-model="account" class="inp" :placeholder="currentRole.ph" />
-        <input v-model="password" type="password" class="inp" placeholder="密码" />
+        <div class="inp"><PasswordInput v-model="password" label="登录密码" placeholder="密码" autocomplete="current-password" /></div>
+        <p class="input-hint">使用注册时设置的密码，区分英文字母大小写。</p>
         <div class="captcha-line">
           <input v-model="captchaInput" class="inp captcha-inp" placeholder="验证码" maxlength="4" />
           <canvas id="cpc" width="90" height="38" class="captcha-img" @click="generateCaptcha" title="点我换一个" />
@@ -206,13 +208,15 @@ onMounted(async () => {
           <button v-for="r in roles" :key="r.key" type="button" :class="['role-chip', { active: activeRole === r.key }]" @click="activeRole = r.key; currentRole = r">{{ r.label }}</button>
         </div>
         <template v-if="activeRole !== 'admin'">
-          <input v-model="regPhone" class="inp" :placeholder="activeRole==='student'?'手机号或学号':activeRole==='worker'?'手机号或工号':'手机号'" />
-        <div class="captcha-line"><input v-model="regSmsCode" class="inp" placeholder="短信验证码" maxlength="6" /><button type="button" @click="sendRegistrationCode">获取模拟验证码</button></div><p v-if="smsReceipt">{{ smsReceipt }}</p>
+          <input v-model="regPhone" class="inp" placeholder="手机号" type="tel" maxlength="11" autocomplete="tel" />
+          <p class="input-hint">使用 11 位手机号注册，学号或工号由学校绑定。</p>
+        <div class="captcha-line"><input v-model="regSmsCode" class="inp" placeholder="短信验证码" maxlength="6" /><button type="button" @click="sendRegistrationCode">获取验证码</button></div><p v-if="smsReceipt">{{ smsReceipt }}</p>
           <div class="captcha-line">
             <input v-model="regCaptchaInput" class="inp captcha-inp" placeholder="验证码" maxlength="4" />
             <canvas id="cpc" width="90" height="38" class="captcha-img" @click="generateCaptcha" title="点我换一个" />
           </div>
-          <input v-model="regPassword" type="password" class="inp" placeholder="密码" />
+          <div class="inp"><PasswordInput v-model="regPassword" label="注册密码" placeholder="密码" autocomplete="new-password" /></div>
+          <p class="input-hint">密码为 8–16 位，包含大写字母、小写字母、数字及特殊字符。</p>
           <div class="pwd-checks" v-if="regPassword">
             <span :class="pwdChecks.len?'ok':'fail'">{{ pwdChecks.len ? '✓' : '✗' }} 8-16位</span>
             <span :class="pwdChecks.upper?'ok':'fail'">{{ pwdChecks.upper ? '✓' : '✗' }} 大写字母</span>
@@ -220,7 +224,7 @@ onMounted(async () => {
             <span :class="pwdChecks.digit?'ok':'fail'">{{ pwdChecks.digit ? '✓' : '✗' }} 数字</span>
             <span :class="pwdChecks.special?'ok':'fail'">{{ pwdChecks.special ? '✓' : '✗' }} 特殊字符</span>
           </div>
-          <input v-model="regConfirmPwd" type="password" class="inp" placeholder="确认密码" />
+          <div class="inp"><PasswordInput v-model="regConfirmPwd" label="确认密码" placeholder="确认密码" autocomplete="new-password" /></div>
           <label class="terms"><input type="checkbox" v-model="agreeTerms" /> 同意用户协议</label>
         </template>
         <p v-else class="locked">校方账号由管理员开通</p>
@@ -273,6 +277,8 @@ onMounted(async () => {
 .inp { width: 100%; padding: 12px 0; border: none; border-bottom: 1px solid #e8e4e0; font-size: 15px; outline: none; background: transparent; font-family: inherit; color: #1a1a1a; transition: border-color .2s; }
 .inp:focus { border-bottom-color: #1a1a1a; }
 .inp::placeholder { color: #d0ccc8; }
+.inp:focus-within { border-bottom-color:#1a1a1a; }
+.input-hint { font-size:12px; color:#7b7d7c; line-height:1.7; margin:-4px 0 2px; }
 
 .captcha-line { display: flex; gap: 12px; align-items: flex-end; }
 .captcha-inp { flex: 1; }
