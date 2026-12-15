@@ -4,6 +4,9 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', redirect: '/student' },
+    { path: '/invite', component: () => import('@/views/student/Social.vue'), meta: { title: '校园邀请' } },
+    { path: '/student/social/:mode', component: () => import('@/views/student/Social.vue'), meta: { title: '校园好友' } },
+    { path: '/worker/social/:mode', component: () => import('@/views/student/Social.vue'), meta: { title: '校园好友' } },
     { path: '/student', component: () => import('@/views/student/Home.vue'), meta: { title: '校享云' } },
     { path: '/student/service/:id', component: () => import('@/views/student/ServiceDetail.vue'), meta: { title: '服务详情' } },
     { path: '/student/order/confirm', component: () => import('@/views/student/OrderConfirm.vue'), meta: { title: '确认订单' } },
@@ -62,6 +65,9 @@ router.beforeEach((to, _from, next) => {
   }
   if (!localStorage.getItem('accessToken')) {
     const login = appUrl('admin', '/login')
+    if (to.path === '/invite' && typeof to.query.code === 'string' && /^[a-f0-9-]{36}$/.test(to.query.code)) {
+      login.searchParams.set('invite', to.query.code)
+    }
     window.location.assign(login.toString())
     return
   }

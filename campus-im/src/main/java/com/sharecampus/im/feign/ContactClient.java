@@ -9,6 +9,8 @@ import java.util.*;
 public interface ContactClient {
     @GetMapping("/api/v1/user/internal/contacts/{id}")
     Result<Map<String, Object>> contact(@PathVariable("id") Long id);
+    @GetMapping("/api/v1/user/internal/contacts/search")
+    Result<List<Map<String, Object>>> search(@RequestParam("keyword") String keyword);
     @GetMapping("/api/v1/user/internal/contacts/students")
     Result<List<Map<String, Object>>> students(@RequestParam("afterId") long afterId);
 }

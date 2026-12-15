@@ -12,6 +12,8 @@ function navigate(session:string) {
 }
 </script>
 <template>
-  <div class="chat-page"><van-nav-bar title="消息" left-arrow @click-left="router.push(worker ? '/worker/messages' : '/student/messages')" /><ConversationPanel :session-id="String(route.params.sessionId)" @navigate="navigate" @settings="router.push(route.path + '/info')" /></div>
+  <div class="chat-page">
+    <ConversationPanel mobile :session-id="String(route.params.sessionId)" @back="router.push(worker ? '/worker/messages' : '/student/messages')" @navigate="navigate" @settings="router.push(route.path + '/info')" @contact="id => router.push({path:route.path + '/contact',query:id ? {id} : {}})" />
+  </div>
 </template>
 <style scoped>.chat-page { height:100dvh; display:flex; flex-direction:column; }.chat-page :deep(.conversation) { flex:1; height:0; }</style>

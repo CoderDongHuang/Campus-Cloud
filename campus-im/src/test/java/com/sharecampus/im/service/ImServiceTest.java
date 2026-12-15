@@ -23,7 +23,7 @@ class ImServiceTest {
     private final MongoTemplate mongo = mock(MongoTemplate.class);
     private final OrderAccessClient orders = mock(OrderAccessClient.class);
     private final com.sharecampus.im.feign.ContactClient contacts = mock(com.sharecampus.im.feign.ContactClient.class);
-    private final ImService service = new ImService(mongo, mock(StringRedisTemplate.class), orders, contacts);
+    private final ImService service = new ImService(mongo, mock(StringRedisTemplate.class), orders, contacts, mock(SocialService.class));
 
     @BeforeEach void identity() {
         UserContext context = new UserContext();
@@ -176,13 +176,13 @@ class ImServiceTest {
             assertEquals(7L, fields.get("receiverId"));
         }
     }
-    @Test void supportRequiresRequestAndOnlyAssignedAdministratorCanReply() {
+    @Test void usersCanLeaveSupportMessagesAndOnlyAssignedAdministratorCanReply() {
         var conversation = new com.sharecampus.im.entity.ImConversation();
         conversation.setTenantId(3L); conversation.setStudentId(7L);
         when(mongo.findById("3:support-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
         ImMessage message = new ImMessage();
         message.setId("support-check"); message.setSessionId("support-7"); message.setContent("咨询");
-        assertThrows(BizException.class, () -> service.saveMessage(message));
+        service.saveMessage(message);
         UserContext.get().setUserType("ADMIN"); UserContext.get().setUserId(10L);
         conversation.setSupport(Map.of("status", "ACTIVE", "adminId", 11L));
         assertThrows(BizException.class, () -> service.saveMessage(message));

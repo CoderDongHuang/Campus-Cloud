@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onUnmounted, computed } from 'vue'
+import ChatComposer from './ChatComposer.vue'
+import ChatImage from './ChatImage.vue'
 import http from '../utils/request'
 import { formatDateTime } from '../utils/date'
-const props = defineProps<{ sessionId:string }>()
-const emit = defineEmits<{ navigate:[session:string], settings:[] }>()
+const props = defineProps<{ sessionId:string; mobile?:boolean }>()
+const emit = defineEmits<{ navigate:[session:string], settings:[]; back:[]; contact:[id?:string] }>()
 const session = ref<any>({})
 const messages = ref<any[]>([])
 const text = ref('')
@@ -13,13 +15,17 @@ const loadingOlder = ref(false)
 const hasOlder = ref(false)
 const list = ref<HTMLElement>()
 const userId = localStorage.getItem('userId')
-const isAdmin = localStorage.getItem('userType') === 'ADMIN'
+const role = localStorage.getItem('userType')
+const isAdmin = role === 'ADMIN'
 const supportBusy = ref(false)
+const rating = ref(false)
+const attachment = ref<{content:string;type:string}>()
+const ready = computed(() => !!session.value.sessionId && !session.value.readOnly && canSend.value)
 const supportScore = ref(5)
 const canSend = computed(() => {
   if (session.value.type !== 'support') return true
   const support = session.value.support
-  return isAdmin ? support?.status === 'ACTIVE' && String(support.adminId) === userId : ['WAITING', 'ACTIVE'].includes(support?.status)
+  return isAdmin ? support?.status === 'ACTIVE' && String(support.adminId) === userId : true
 })
 let timer:ReturnType<typeof setInterval> | undefined
 let page = 1
@@ -39,21 +45,22 @@ async function refresh(scroll = false) {
   const id = props.sessionId
   const nearBottom = !list.value || list.value.scrollHeight-list.value.scrollTop-list.value.clientHeight < 100
   try {
+    const info = await http.get('/im/sessions/' + encodeURIComponent(id))
+    if (current !== generation) return
+    if (info.data.data.clearedAt !== session.value.clearedAt) { messages.value = []; page = 1 }
+    session.value = info.data.data
     const response = await http.get('/im/messages/' + encodeURIComponent(id), {params:{size:50}})
     if (current !== generation) return
-    if (id.startsWith('support-')) {
-      const info = await http.get('/im/sessions/' + encodeURIComponent(id))
-      if (current !== generation) return
-      session.value = info.data.data
+    if (response.data.data?.some((item:any) => String(item.senderId) !== userId)) {
+      await http.put('/im/messages/' + encodeURIComponent(id) + '/read')
     }
-    await http.put('/im/messages/' + encodeURIComponent(id) + '/read')
     if (current !== generation) return
     const rows = response.data.data || []
     const merged = new Map(messages.value.map(item => [item.id,item]))
     for (const item of rows) merged.set(item.id,item)
     messages.value = [...merged.values()].sort((a,b) => new Date(a.createdAt).getTime()-new Date(b.createdAt).getTime() || a.id.localeCompare(b.id))
     if (page === 1) hasOlder.value = rows.length === 50
-    error.value = ''
+    if (!pendingId) error.value = ''
     await nextTick()
     if ((scroll || nearBottom) && list.value) list.value.scrollTop = list.value.scrollHeight
   } catch (failure:any) { if (current === generation) error.value = failure.message || '消息加载失败，点击重试' }
@@ -79,19 +86,46 @@ async function older() {
   } catch (failure:any) { if (current === generation) error.value = failure.message || '历史消息加载失败' }
   finally { if (current === generation) loadingOlder.value = false }
 }
-async function send() {
-  if (!text.value.trim() || sending.value || session.value.readOnly || !canSend.value) return
+function sender(message:any) {
+  if (String(message.senderId) === userId) return {nickname:'我'}
+  return session.value.members?.find((member:any) => String(member.id) === String(message.senderId)) || session.value.contact || {nickname:session.value.title}
+}
+async function deliver(content:string, msgType = 'TEXT', uploaded?:File) {
+  if ((!content.trim() && !uploaded) || sending.value || !ready.value) return
   sending.value = true
-  if (pendingText !== text.value || !pendingId) { pendingId = crypto.randomUUID(); pendingText = text.value }
   const id = props.sessionId
   const current = generation
   try {
-    await http.post('/im/messages/' + encodeURIComponent(id), {id:pendingId,content:text.value})
+    if (uploaded) {
+      const form = new FormData()
+      const extension = {'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[uploaded.type]
+      form.append('file', uploaded, 'chat-image.' + extension)
+      content = (await http.post('/file/upload', form)).data.data
+    }
     if (current !== generation) return
-    text.value = ''; pendingId = ''; pendingText = ''
+    const key = msgType + ':' + content
+    if (pendingText !== key || !pendingId) { pendingId = window.crypto?.randomUUID?.() || String(Date.now()) + '-' + Math.random().toString(36).slice(2); pendingText = key }
+    if (msgType !== 'TEXT') attachment.value = {content, type:msgType}
+    await http.post('/im/messages/' + encodeURIComponent(id), {id:pendingId,content,msgType})
+    if (current !== generation) return
+    if (msgType === 'TEXT' && text.value === content) text.value = ''
+    attachment.value = undefined; pendingId = ''; pendingText = ''; error.value = ''
     await refresh(true)
   } catch (failure:any) { if (current === generation) error.value = failure.message || '发送失败，请重试' }
   finally { if (current === generation) sending.value = false }
+}
+function send() { return deliver(text.value) }
+function shareImage(file:File) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+    error.value = '请选择 10 MB 以内的 PNG、JPEG 或 WebP 图片'
+    return
+  }
+  return deliver('', 'IMAGE', file)
+}
+function retry() {
+  if (attachment.value) return deliver(attachment.value.content, attachment.value.type)
+  if (pendingId && text.value.trim()) return send()
+  return refresh()
 }
 watch(() => props.sessionId, async id => {
   generation++
@@ -99,6 +133,8 @@ watch(() => props.sessionId, async id => {
   sending.value = false
   supportBusy.value = false
   supportScore.value = 5
+  rating.value = false
+  attachment.value = undefined
   loadingOlder.value = false
   if (timer) clearInterval(timer)
   session.value = {}; messages.value = []; text.value = ''; error.value = ''; page = 1; hasOlder.value = false
@@ -127,44 +163,51 @@ async function supportAction(action:string) {
     const updated = (await http.post('/im/sessions/' + encodeURIComponent(props.sessionId) + '/support/' + action, body)).data.data
     if (current !== generation) return
     session.value = updated
+    rating.value = false
     error.value = ''
   } catch (failure:any) { if (current === generation) error.value = failure.message || '操作失败，请重试' }
   finally { if (current === generation) supportBusy.value = false }
 }
 </script>
 <template>
-  <section class="conversation" :aria-label="session.title || '聊天'">
-    <header><strong>{{ session.title || '加载会话…' }}</strong><button v-if="session.sessionId" class="settings-button" aria-label="聊天信息" @click="emit('settings')">•••</button></header>
+  <section class="conversation" :style="{background:session.background || undefined}" :aria-label="session.title || '聊天'">
+    <header>
+      <button v-if="mobile" class="back-button" aria-label="返回消息" @click="emit('back')">‹</button>
+      <strong>{{ session.title || '加载会话…' }}</strong>
+      <button v-if="session.sessionId" class="settings-button" aria-label="聊天信息" @click="emit('settings')"><i></i><i></i><i></i></button>
+    </header>
     <div v-if="session.type === 'support'" class="support-bar">
-      <template v-if="!isAdmin">
-        <span v-if="!session.support || session.support.status === 'ENDED'">智能客服暂未配置，可联系人工客服</span>
-        <span v-else>{{ session.support.status === 'WAITING' ? '等待人工客服接入' : '人工客服服务中' }}</span>
-        <button v-if="!session.support || session.support.status === 'ENDED'" :disabled="supportBusy" @click="supportAction('request')">{{ session.support?.status === 'ENDED' && !session.support.score ? '跳过评价并联系人工客服' : '联系人工客服' }}</button>
-        <template v-if="session.support?.status === 'ENDED' && !session.support.score"><label>服务评分 <select v-model.number="supportScore"><option v-for="score in 5" :key="score" :value="score">{{ score }} 分</option></select></label><button :disabled="supportBusy" @click="supportAction('rate')">提交评价</button></template>
-        <span v-else-if="session.support?.score">已评价 {{ session.support.score }} 分</span>
-      </template>
-      <template v-else>
-        <span>{{ session.support?.status === 'WAITING' ? '等待接入' : session.support?.status === 'ACTIVE' ? '人工服务中' : session.support?.status === 'ENDED' ? '服务已结束' : '暂无人工请求' }}</span>
-        <button v-if="session.support?.status === 'WAITING'" :disabled="supportBusy" @click="supportAction('claim')">接入会话</button>
-        <button v-if="session.support?.status === 'ACTIVE' && String(session.support.adminId) === userId" :disabled="supportBusy" @click="supportAction('end')">结束服务</button>
-        <span v-if="session.support?.score">评价 {{ session.support.score }} 分</span>
-      </template>
+      <span>{{ session.support?.status === 'WAITING' ? '等待人工客服接入' : session.support?.status === 'ACTIVE' ? '人工客服服务中' : session.support?.status === 'ENDED' ? '人工服务已结束' : isAdmin ? '暂无人工请求' : '可发送留言或转人工客服' }}</span>
+      <button v-if="isAdmin && session.support?.status === 'WAITING'" :disabled="supportBusy" @click="supportAction('claim')">接入会话</button>
+      <button v-if="isAdmin && canSend" :disabled="supportBusy" @click="supportAction('end')">结束服务</button>
+      <span v-if="session.support?.score">评价 {{ session.support.score }} 分</span>
     </div>
     <div v-if="session.relatedSession" class="order-context">关联{{ session.type === 'maintenance' ? '报修' : '订单' }} {{ session.relatedSession }}</div>
-    <button v-if="error" class="error" @click="refresh()">{{ error }}</button>
-    <div ref="list" class="message-list" aria-live="polite">
+    <button v-if="error" class="error" @click="retry">{{ error }}{{ attachment ? ' · 点击重试' : '' }}</button>
+    <div ref="list" class="message-list">
       <button v-if="hasOlder" class="older" :disabled="loadingOlder" @click="older">{{ loadingOlder ? '加载中…' : '查看更早消息' }}</button>
       <p v-if="!messages.length && !error" class="empty">{{ session.readOnly ? '暂无通知' : '发送消息，开始沟通' }}</p>
       <article v-for="message in messages" :key="message.id" class="message" :class="{mine:String(message.senderId) === userId,system:message.senderType === 'SYSTEM'}">
         <time>{{ timestamp(message.createdAt) }}</time>
-        <div class="bubble"><span>{{ displayContent(message) }}</span><button v-if="message.senderType === 'SYSTEM'" @click="related(message)">查看{{ message.systemChannel === 'coupons' ? '优惠券' : message.relatedSession?.startsWith('maintenance-') ? '报修' : '订单' }} <span aria-hidden="true">›</span></button></div>
+        <div class="message-row">
+          <button v-if="String(message.senderId) !== userId && message.senderType !== 'SYSTEM'" class="sender-avatar" :aria-label="sender(message).nickname + '的资料'" @click="emit('contact', sender(message).id && String(sender(message).id))"><ChatImage :src="sender(message).avatar" :alt="sender(message).nickname" /></button>
+          <div class="bubble">
+            <small v-if="session.type === 'group' && String(message.senderId) !== userId">{{ sender(message).nickname }}</small>
+            <ChatImage v-if="message.msgType === 'IMAGE'" :src="message.content" alt="聊天图片" class="chat-photo" />
+            <button v-else-if="message.msgType === 'ORDER_CARD'" @click="emit('navigate', message.content)">查看订单 · {{ message.content }} ›</button>
+            <span v-else>{{ displayContent(message) }}</span>
+            <button v-if="message.senderType === 'SYSTEM'" @click="related(message)">查看{{ message.systemChannel === 'coupons' ? '优惠券' : message.relatedSession?.startsWith('maintenance-') ? '报修' : '订单' }} ›</button>
+          </div>
+        </div>
       </article>
     </div>
-    <form v-if="session.sessionId && !session.readOnly && canSend" class="composer" @submit.prevent="send">
-      <textarea v-model="text" aria-label="消息内容" placeholder="输入消息" maxlength="2000" rows="2" @keydown.enter.exact.prevent="send" />
-      <button type="submit" :disabled="sending || !text.trim()">{{ sending ? '发送中' : '发送' }}</button>
-    </form>
-    <p v-else-if="session.readOnly" class="read-only">系统通知</p><p v-else-if="session.type === 'support'" class="read-only">{{ isAdmin ? '接入人工服务后可回复' : '申请人工客服后可发送消息' }}</p>
+    <div v-if="rating" class="support-bar">
+      <label>客服评分 <select v-model.number="supportScore"><option v-for="score in 5" :key="score" :value="score">{{ score }} 分</option></select></label>
+      <button :disabled="supportBusy" @click="supportAction('rate')">提交评价</button>
+      <button @click="rating=false">取消</button>
+    </div>
+    <ChatComposer v-if="session.sessionId && !session.readOnly" :key="sessionId" v-model="text" :busy="sending || supportBusy" :disabled="!ready" :support="session.type === 'support' || session.type === 'school'" :friend="session.type === 'friend'" :admin="isAdmin" :worker="role === 'WORKER'" :status="session.support?.status" :rated="!!session.support?.score" :related="session.relatedSession" :actions="session.type === 'support'" @send="send" @image="shareImage" @order="id => deliver(id, 'ORDER_CARD')" @support="supportAction('request')" @rate="rating=true" />
+    <p v-else-if="session.readOnly" class="read-only">系统通知</p>
   </section>
 </template>
 <style scoped>
@@ -180,10 +223,21 @@ time { color:#8a989d; font-size:11px; padding:0 4px 6px; }
 .bubble { background:#fff; border-radius:4px 15px 15px; padding:12px 15px; max-width:85%; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; font-size:14px; }
 .mine .bubble { background:#d6eee4; border-radius:15px 4px 15px 15px; } .system .bubble { max-width:100%; border-radius:14px; }
 .bubble button { display:block; margin-top:12px; padding:10px 0 0; border:0; border-top:1px solid #eaf0ef; width:100%; text-align:left; color:#117e78; background:none; }
-.composer { display:flex; align-items:center; gap:10px; background:#fff; padding:12px 14px calc(12px + env(safe-area-inset-bottom)); border-top:1px solid #e6edeb; }
-.composer textarea { flex:1; min-width:0; border:1px solid #dfe9e6; border-radius:10px; padding:10px; resize:none; font:inherit; }
-.composer button { border:0; background:#117e78; color:#fff; padding:10px 16px; border-radius:9px; } button:disabled { opacity:.5; }
 .empty,.read-only { color:#85949a; font-size:13px; text-align:center; padding:16px; }
 .error { background:#fff0e6; color:#a34d1c; padding:12px; border:0; text-align:left; cursor:pointer; }
 .older { display:block; margin:auto; background:none; border:0; color:#117e78; padding:8px; }
+header { min-height:53px; padding:4px 10px; justify-content:initial; box-sizing:border-box; }
+header strong { flex:1; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.back-button,.settings-button { flex-shrink:0; width:44px;height:44px; border:0;background:transparent;cursor:pointer;color:inherit; }
+.back-button { font-size:28px; }
+.settings-button { display:flex;gap:3px;align-items:center;justify-content:center; }
+.settings-button i { width:3px;height:3px;border-radius:50%;background:currentColor; }
+.message-row { display:flex;gap:8px;align-items:flex-start;max-width:85%; }
+.message-row .bubble { min-width:0;max-width:100%; }
+.sender-avatar { width:36px;height:36px;border:0;padding:0;background:none;cursor:pointer;flex-shrink:0; }
+.sender-avatar :deep(img) { width:100%;height:100%;object-fit:cover;border-radius:8px; }
+.bubble small { display:block;color:#526a67;font-size:11px; }
+.bubble > button:first-child { margin:0;padding:0;border:0; }
+.chat-photo { display:block;max-width:min(220px,52vw);max-height:260px;object-fit:contain; }
+.system .message-row,.system .bubble { width:100%;max-width:100%; }
 </style>

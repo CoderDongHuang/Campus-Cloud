@@ -22,6 +22,14 @@ public class ContactController {
         return Result.success(contact);
     }
 
+    @GetMapping("/search")
+    public Result<List<Map<String, Object>>> search(@RequestParam String keyword) {
+        AccessGuard.userId();
+        if (keyword == null || keyword.trim().length() < 3 || keyword.trim().length() > 50)
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        return Result.success(contacts.search(keyword.trim()));
+    }
+
     @GetMapping("/students")
     public Result<List<Map<String, Object>>> students(@RequestParam(defaultValue="0") long afterId) {
         AccessGuard.requireRole("ADMIN");

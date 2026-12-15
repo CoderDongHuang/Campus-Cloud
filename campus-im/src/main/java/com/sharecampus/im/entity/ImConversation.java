@@ -18,6 +18,11 @@ public class ImConversation {
     private String type;
     private Long studentId;
     private Long workerId;
+    private List<Long> memberIds;
+    private Long ownerId;
+    private List<Long> joinRequests;
+    private boolean dissolved;
+    private long version;
     private String studentName;
     private String title;
     private Date updatedAt;
