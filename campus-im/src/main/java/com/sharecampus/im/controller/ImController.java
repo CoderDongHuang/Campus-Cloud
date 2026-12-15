@@ -49,6 +49,33 @@ public class ImController {
         return Result.success(imService.supportAction(sessionId, action, body));
     }
 
+    @PutMapping("/sessions/{sessionId}/preferences")
+    public Result<Void> configure(@PathVariable String sessionId, @RequestBody java.util.Map<String, Object> body) {
+        imService.configure(sessionId, body);
+        return Result.success();
+    }
+    @PostMapping("/sessions/{sessionId}/clear")
+    public Result<Void> clear(@PathVariable String sessionId) {
+        imService.clear(sessionId);
+        return Result.success();
+    }
+    record Report(String reason, String requestId) {}
+    @PostMapping("/sessions/{sessionId}/report")
+    public Result<Void> report(@PathVariable String sessionId, @RequestBody Report body) {
+        imService.report(sessionId, body.reason(), body.requestId());
+        return Result.success();
+    }
+    @GetMapping("/sessions/{sessionId}/search")
+    public Result<?> search(@PathVariable String sessionId, @RequestParam String keyword,
+                            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="50") int size) {
+        return Result.success(imService.searchMessages(sessionId, page, size, keyword));
+    }
+
+    @GetMapping("/admin/reports")
+    public Result<?> reports(@RequestParam(defaultValue="1") int page) { return Result.success(imService.reports(page)); }
+    @PutMapping("/admin/reports/{id}/resolve")
+    public Result<?> resolve(@PathVariable String id) { imService.resolveReport(id); return Result.success(); }
+
     @GetMapping("/admin/students")
     public Result<List<java.util.Map<String, Object>>> students(@RequestParam(defaultValue="0") long afterId) {
         return Result.success(imService.students(afterId));

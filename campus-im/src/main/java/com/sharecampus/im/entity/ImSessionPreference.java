@@ -14,4 +14,7 @@ public class ImSessionPreference {
     private String sessionId;
     private boolean pinned;
     private Date hiddenAt;
+    private Date clearedAt;
+    private boolean muted;
+    private String background;
 }

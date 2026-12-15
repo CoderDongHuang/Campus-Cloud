@@ -21,6 +21,8 @@ public class ImMessage {
     private String id;
     private Long tenantId;
     private Long receiverId;
+    private java.util.List<Long> recipientIds;
+    private java.util.List<Long> readBy;
     private Date readAt;
     private String sessionId;
     private Long senderId;

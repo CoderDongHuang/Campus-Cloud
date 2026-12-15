@@ -21,6 +21,7 @@ public class ImService {
     private final StringRedisTemplate redisTemplate;
     private final OrderAccessClient orderClient;
     private final ContactClient contacts;
+    private final SocialService social;
     private static final Map<String, String> TITLES = Map.of(
             "orders", "订单助手", "coupons", "优惠券助手", "support", "校享客服", "school", "校方服务台");
 
@@ -47,7 +48,8 @@ public class ImService {
     }
 
     public Map<String, Object> open(String sessionId) {
-        if (sessionId.startsWith("ORD") || sessionId.startsWith("maintenance-")) {
+        if (social.social(sessionId)) social.require(sessionId);
+        else if (sessionId.startsWith("ORD") || sessionId.startsWith("maintenance-")) {
             Map<?, ?> order = requireOrder(sessionId);
             if (order.get("workerId") == null) throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "师傅接单或派单后可联系");
             remember(sessionId, sessionId.startsWith("ORD") ? "order" : "maintenance",
@@ -76,9 +78,10 @@ public class ImService {
         }
         Criteria access = admin() ? Criteria.where("type").in("support", "school")
                 : new Criteria().orOperator(Criteria.where("studentId").is(AccessGuard.userId()),
-                        Criteria.where("workerId").is(AccessGuard.userId()));
+                        Criteria.where("workerId").is(AccessGuard.userId()), Criteria.where("memberIds").is(AccessGuard.userId()));
         Query query = Query.query(new Criteria().andOperator(tenantCriteria(), access));
         if (!admin()) query.addCriteria(Criteria.where("type").nin("support", "school"));
+        query.addCriteria(Criteria.where("dissolved").ne(true));
         query.with(Sort.by(Sort.Direction.DESC, "updatedAt", "_id"));
         for (ImConversation conversation : mongoTemplate.find(query, ImConversation.class)) {
             try { result.add(sessionInfo(conversation.getSessionId())); }
@@ -211,7 +214,16 @@ public class ImService {
         String type = specialType(sessionId);
         String title;
         Map<String, Object> contact = null;
-        if (type != null) {
+        Map<String, Object> socialInfo = null;
+        if (social.social(sessionId)) {
+            socialInfo = social.info(sessionId);
+            type = String.valueOf(socialInfo.get("type"));
+            title = String.valueOf(socialInfo.get("title"));
+            if (socialInfo.get("contact") instanceof Map<?, ?> person) {
+                contact = new HashMap<>();
+                for (var entry : person.entrySet()) contact.put(entry.getKey().toString(), entry.getValue());
+            }
+        } else if (type != null) {
             Long owner = requireSpecial(sessionId);
             title = TITLES.get(type);
             if (admin()) {
@@ -234,12 +246,16 @@ public class ImService {
         Query latest = Query.query(messageCriteria(sessionId)).with(Sort.by(Sort.Direction.DESC, "createdAt", "_id")).limit(1);
         ImMessage last = mongoTemplate.findOne(latest, ImMessage.class);
         Map<String, Object> result = new HashMap<>();
+        if (socialInfo != null) result.putAll(socialInfo);
         result.put("sessionId", sessionId);
         result.put("type", type);
         result.put("title", title);
         result.put("contact", contact);
         ImSessionPreference preference = preference(sessionId);
         result.put("pinned", preference != null && preference.isPinned());
+        result.put("muted", preference != null && preference.isMuted());
+        result.put("background", preference == null ? null : preference.getBackground());
+        result.put("clearedAt", preference == null ? null : preference.getClearedAt());
         Date updatedAt = last == null ? null : last.getCreatedAt();
         if (type.equals("support")) {
             ImConversation conversation = mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class);
@@ -250,9 +266,10 @@ public class ImService {
         }
         result.put("relatedSession", type.equals("order") || type.equals("maintenance") ? sessionId : null);
         result.put("readOnly", type.equals("orders") || type.equals("coupons"));
-        result.put("lastMessage", last == null ? "" : last.getContent());
+        result.put("lastMessage", last == null ? "" : "IMAGE".equals(last.getMsgType()) ? "[图片]"
+                : "ORDER_CARD".equals(last.getMsgType()) ? "[订单] " + last.getContent() : last.getContent());
         result.put("updatedAt", updatedAt);
-        Criteria recipient = Criteria.where("receiverId").is(admin() ? 0L : AccessGuard.userId()).and("readAt").is(null);
+        Criteria recipient = unreadCriteria(sessionId);
         result.put("unread", mongoTemplate.count(Query.query(new Criteria().andOperator(messageCriteria(sessionId), recipient)), ImMessage.class));
         return result;
     }
@@ -262,7 +279,12 @@ public class ImService {
         String type = specialType(sessionId);
         Long senderId = AccessGuard.userId();
         Long receiver;
-        if (type != null) {
+        List<Long> recipients = null;
+        if (social.social(sessionId)) {
+            var conversation = social.require(sessionId);
+            recipients = conversation.getMemberIds().stream().filter(user -> !user.equals(senderId)).toList();
+            receiver = "group".equals(conversation.getType()) ? null : recipients.get(0);
+        } else if (type != null) {
             Long owner = requireSpecial(sessionId);
             if (type.equals("orders") || type.equals("coupons")) throw new BizException(ErrorCode.FORBIDDEN);
             if ((student() || worker()) && mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class) == null)
@@ -271,9 +293,8 @@ public class ImService {
                 ImConversation conversation = mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class);
                 Map<String, Object> support = conversation == null ? null : conversation.getSupport();
                 String status = support == null ? "" : String.valueOf(support.get("status"));
-                boolean allowed = admin() ? "ACTIVE".equals(status) && String.valueOf(AccessGuard.userId()).equals(String.valueOf(support.get("adminId")))
-                        : "WAITING".equals(status) || "ACTIVE".equals(status);
-                if (!allowed) throw new BizException(ErrorCode.FORBIDDEN.getCode(), admin() ? "请先接入人工服务" : "请先申请人工客服");
+                if (admin() && !("ACTIVE".equals(status) && String.valueOf(AccessGuard.userId()).equals(String.valueOf(support.get("adminId")))))
+                    throw new BizException(ErrorCode.FORBIDDEN.getCode(), "请先接入人工服务");
             }
             receiver = admin() ? owner : 0L;
         } else {
@@ -284,14 +305,32 @@ public class ImService {
         }
         if (input.getContent() == null || input.getContent().isBlank() || input.getContent().length() > 2000
                 || input.getId() == null || !input.getId().matches("[a-zA-Z0-9-]{1,64}")) throw new BizException(ErrorCode.PARAM_ERROR);
+        String messageType = input.getMsgType() == null ? "TEXT" : input.getMsgType();
+        if (!Set.of("TEXT", "IMAGE", "ORDER_CARD").contains(messageType)) throw new BizException(ErrorCode.PARAM_ERROR);
+        String content = input.getContent().trim();
+        if (messageType.equals("IMAGE")) {
+            String prefix = "/api/v1/file/" + AccessGuard.tenantId() + "_" + senderId + "_";
+            if (!content.startsWith(prefix) || !content.substring(prefix.length()).matches("[a-zA-Z0-9-]+[.](png|jpg|jpeg|webp)"))
+                throw new BizException(ErrorCode.FORBIDDEN);
+        }
+        if (messageType.equals("ORDER_CARD")) {
+            if (!sessionId.equals(content) && !sessionId.startsWith("support-") && !sessionId.startsWith("school-")
+                    && !sessionId.startsWith("friend-"))
+                throw new BizException(ErrorCode.FORBIDDEN, "请在订单沟通、好友私聊或客服会话中发送订单");
+            Map<?, ?> order = requireOrder(content, admin() ? requireSpecial(sessionId) : senderId);
+            if (sessionId.startsWith("friend-") && !receiver.toString().equals(String.valueOf(order.get("userId")))
+                    && !receiver.toString().equals(String.valueOf(order.get("workerId"))))
+                throw new BizException(ErrorCode.FORBIDDEN, "只能与此订单的学生或师傅分享订单");
+        }
         String id = AccessGuard.tenantId() + ":" + senderId + ":" + input.getId();
         Update update = new Update().setOnInsert("tenantId", AccessGuard.tenantId())
                 .setOnInsert("sessionId", sessionId).setOnInsert("senderId", senderId).setOnInsert("receiverId", receiver)
-                .setOnInsert("senderType", UserContext.get().getUserType()).setOnInsert("msgType", "TEXT")
+                .setOnInsert("senderType", UserContext.get().getUserType()).setOnInsert("msgType", messageType)
                 .setOnInsert("content", input.getContent().trim()).setOnInsert("createdAt", new Date());
+        if (recipients != null && receiver == null) update.setOnInsert("recipientIds", recipients);
         ImMessage message = mongoTemplate.findAndModify(Query.query(Criteria.where("_id").is(id)), update,
                 FindAndModifyOptions.options().upsert(true).returnNew(true), ImMessage.class);
-        if (message != null && (!sessionId.equals(message.getSessionId()) || !input.getContent().trim().equals(message.getContent())))
+        if (message != null && (!sessionId.equals(message.getSessionId()) || !content.equals(message.getContent()) || !messageType.equals(message.getMsgType())))
             throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "消息编号已用于另一条消息");
         mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(AccessGuard.tenantId() + ":" + sessionId)),
                 new Update().max("updatedAt", message == null ? new Date() : message.getCreatedAt()), ImConversation.class);
@@ -299,9 +338,17 @@ public class ImService {
     }
 
     public List<ImMessage> getMessages(String sessionId, int page, int size) {
+        return searchMessages(sessionId, page, size, null);
+    }
+
+    public List<ImMessage> searchMessages(String sessionId, int page, int size, String keyword) {
         authorize(sessionId);
         validatePage(page, size);
         Query query = Query.query(messageCriteria(sessionId));
+        if (keyword != null && !keyword.isBlank()) {
+            if (keyword.length() > 100) throw new BizException(ErrorCode.PARAM_ERROR);
+            query.addCriteria(Criteria.where("content").regex(java.util.regex.Pattern.quote(keyword.trim()), "i"));
+        }
         query.with(Sort.by(Sort.Direction.DESC, "createdAt", "_id")).skip((long)(page - 1) * size).limit(size);
         return mongoTemplate.find(query, ImMessage.class);
     }
@@ -309,6 +356,11 @@ public class ImService {
     public void acknowledge(String sessionId) {
         authorize(sessionId);
         Criteria criteria = messageCriteria(sessionId);
+        if (sessionId.startsWith("group-")) {
+            criteria.and("recipientIds").is(AccessGuard.userId()).and("readBy").ne(AccessGuard.userId());
+            mongoTemplate.updateMulti(Query.query(criteria), new Update().addToSet("readBy", AccessGuard.userId()), ImMessage.class);
+            return;
+        }
         if (!sessionId.startsWith("orders-")) criteria.and("receiverId").is(admin() ? 0L : AccessGuard.userId());
         criteria.and("readAt").is(null);
         mongoTemplate.updateMulti(Query.query(criteria),
@@ -316,12 +368,17 @@ public class ImService {
     }
 
     public long unread() {
-        return mongoTemplate.count(Query.query(tenantCriteria().and("receiverId").is(admin() ? 0L : AccessGuard.userId())
-                .and("readAt").is(null)), ImMessage.class);
+        long total = 0;
+        for (int page = 1; ; page++) {
+            var rows = sessions(page, 100);
+            for (var row : rows) if (!Boolean.TRUE.equals(row.get("muted"))) total += ((Number) row.get("unread")).longValue();
+            if (rows.size() < 100) return total;
+        }
     }
 
     private void authorize(String sessionId) {
-        if (specialType(sessionId) == null) requireOrder(sessionId);
+        if (social.social(sessionId)) social.require(sessionId);
+        else if (specialType(sessionId) == null) requireOrder(sessionId);
         else requireSpecial(sessionId);
     }
 
@@ -345,6 +402,10 @@ public class ImService {
     }
 
     private Map<?, ?> requireOrder(String sessionId) {
+        return requireOrder(sessionId, AccessGuard.userId());
+    }
+
+    private Map<?, ?> requireOrder(String sessionId, Long participantId) {
         com.sharecampus.common.core.model.Result<Map<String, Object>> response;
         try {
             response = sessionId.startsWith("maintenance-")
@@ -356,7 +417,7 @@ public class ImService {
         String key = sessionId.startsWith("maintenance-") ? "request" : "order";
         if (response == null || response.getCode() != 200 || response.getData() == null
                 || !(response.getData().get(key) instanceof Map<?, ?> order)) throw new BizException(ErrorCode.FORBIDDEN);
-        String userId = AccessGuard.userId().toString();
+        String userId = participantId.toString();
         if (!userId.equals(String.valueOf(order.get("userId"))) && !userId.equals(String.valueOf(order.get("workerId"))))
             throw new BizException(ErrorCode.FORBIDDEN);
         return order;
@@ -369,9 +430,55 @@ public class ImService {
 
     private Criteria messageCriteria(String sessionId) {
         // 旧订单系统卡片继续在订单助手中可见，原订单聊天保留原会话编号。
-        if (sessionId.startsWith("orders-")) return tenantCriteria().and("receiverId").is(AccessGuard.userId())
+        if (sessionId.startsWith("orders-")) return visibleCriteria(sessionId).and("receiverId").is(AccessGuard.userId())
                 .and("senderId").is(0L).and("systemChannel").ne("coupons");
-        return tenantCriteria().and("sessionId").is(sessionId);
+        var criteria = visibleCriteria(sessionId).and("sessionId").is(sessionId);
+        if (sessionId.startsWith("group-")) return new Criteria().andOperator(criteria,
+                new Criteria().orOperator(Criteria.where("senderId").is(AccessGuard.userId()), Criteria.where("recipientIds").is(AccessGuard.userId())));
+        return criteria;
+    }
+
+    private Criteria visibleCriteria(String sessionId) {
+        Criteria criteria = tenantCriteria();
+        var preference = preference(sessionId);
+        if (preference != null && preference.getClearedAt() != null) criteria.and("createdAt").gt(preference.getClearedAt());
+        return criteria;
+    }
+
+    private Criteria unreadCriteria(String sessionId) {
+        if (sessionId.startsWith("group-")) return Criteria.where("recipientIds").is(AccessGuard.userId()).and("readBy").ne(AccessGuard.userId());
+        return Criteria.where("receiverId").is(admin() ? 0L : AccessGuard.userId()).and("readAt").is(null);
+    }
+
+    public void configure(String sessionId, Map<String, Object> body) {
+        authorize(sessionId);
+        if (body == null || body.isEmpty() || !Set.of("muted", "background").containsAll(body.keySet())) throw new BizException(ErrorCode.PARAM_ERROR);
+        Update update = preferenceUpdate(sessionId);
+        if (body.containsKey("muted")) {
+            if (!(body.get("muted") instanceof Boolean)) throw new BizException(ErrorCode.PARAM_ERROR);
+            update.set("muted", body.get("muted"));
+        }
+        if (body.containsKey("background")) {
+            if (!(body.get("background") instanceof String background) || !Set.of("", "#f2f5f6", "#e9f2ec", "#ececfa", "#fff1e7").contains(background))
+                throw new BizException(ErrorCode.PARAM_ERROR);
+            update.set("background", background);
+        }
+        mongoTemplate.upsert(preferenceQuery(sessionId), update, ImSessionPreference.class);
+    }
+
+    public void clear(String sessionId) {
+        authorize(sessionId);
+        mongoTemplate.upsert(preferenceQuery(sessionId), preferenceUpdate(sessionId).set("clearedAt", new Date()), ImSessionPreference.class);
+    }
+
+    public void report(String sessionId, String reason, String requestId) {
+        authorize(sessionId);
+        if (reason == null || reason.isBlank() || reason.length() > 1000 || requestId == null || !requestId.matches("[a-zA-Z0-9-]{1,64}"))
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        mongoTemplate.upsert(Query.query(Criteria.where("_id").is(AccessGuard.tenantId() + ":" + AccessGuard.userId() + ":" + requestId)),
+                new Update().setOnInsert("tenantId", AccessGuard.tenantId()).setOnInsert("userId", AccessGuard.userId())
+                        .setOnInsert("sessionId", sessionId).setOnInsert("reason", reason.trim()).setOnInsert("createdAt", new Date())
+                        .setOnInsert("status", "PENDING"), "im_report");
     }
 
     private Criteria tenantCriteria() {
@@ -393,6 +500,21 @@ public class ImService {
         String sessionId = "school-" + studentId;
         remember(sessionId, "school", studentId, null, TITLES.get("school"));
         return sessionInfo(sessionId);
+    }
+
+    public List<org.bson.Document> reports(int page) {
+        AccessGuard.requireRole("ADMIN");
+        validatePage(page, 30);
+        return mongoTemplate.find(Query.query(Criteria.where("tenantId").is(AccessGuard.tenantId()))
+                .with(Sort.by(Sort.Direction.DESC, "createdAt", "_id")).skip((page - 1L) * 30).limit(30), org.bson.Document.class, "im_report");
+    }
+
+    public void resolveReport(String id) {
+        AccessGuard.requireRole("ADMIN");
+        if (id == null || mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(id)
+                .and("tenantId").is(AccessGuard.tenantId())), new Update().set("status", "RESOLVED")
+                .set("handledBy", AccessGuard.userId()).set("handledAt", new Date()), "im_report").getMatchedCount() != 1)
+            throw new BizException(ErrorCode.NOT_FOUND);
     }
 
     public List<String> pullOffline(Long userId) {

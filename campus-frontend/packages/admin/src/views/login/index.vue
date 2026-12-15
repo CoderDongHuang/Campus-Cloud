@@ -13,7 +13,10 @@ function acceptSession(d: Record<string, string>) {
     localStorage.setItem('nickname', d.nickname || '')
     const ut = d.userType || 'STUDENT'
     if (ut === 'STUDENT' || ut === 'WORKER') {
-      const target = appUrl('h5', ut === 'STUDENT' ? '/student' : '/worker')
+      const code = new URLSearchParams(location.search).get('invite')
+      const validCode = code && /^[a-f0-9-]{36}$/.test(code)
+      const target = appUrl('h5', validCode ? '/invite' : ut === 'STUDENT' ? '/student' : '/worker')
+      if (validCode) target.searchParams.set('code', code)
       target.hash = 'session=' + encodeURIComponent(JSON.stringify(d))
       window.location.assign(target.toString())
     } else { loading.value = false; setTimeout(() => router.push('/dashboard'), 300) }
