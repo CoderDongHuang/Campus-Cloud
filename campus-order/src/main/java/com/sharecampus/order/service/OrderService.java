@@ -128,6 +128,9 @@ public class OrderService {
         if (!(spuData instanceof Map<?, ?> spu) || !"1".equals(String.valueOf(spu.get("status")))) {
             throw new BizException(ErrorCode.ORDER_STATUS_NOT_ALLOW);
         }
+        if (List.of("自行车维修", "校园代取", "自定义服务").contains(String.valueOf(spu.get("name")))
+                && (order.getServiceRequest() == null || order.getServiceRequest().isBlank()))
+            throw new BizException(ErrorCode.PARAM_ERROR, "请填写本次服务需求");
         Map<?, ?> selectedSku = null;
         for (Object sku : skus) {
             if (sku instanceof Map<?, ?> skuData
@@ -508,7 +511,7 @@ public class OrderService {
         if (pool) query.eq(Order::getStatus, "PENDING_ACCEPT")
                 .and(wrapper -> wrapper.isNull(Order::getWorkerId).or().eq(Order::getWorkerId, workerId));
         else query.eq(Order::getWorkerId, workerId).eq(status != null && !status.isBlank(), Order::getStatus, status);
-        List<Order> orders = orderMapper.selectPage(new Page<Order>(page, size), query.orderByDesc(Order::getCreateTime)).getRecords();
+        List<Order> orders = orderMapper.selectPage(new Page<Order>(page, size), query.orderByDesc(Order::getCreateTime, Order::getOrderId)).getRecords();
         if (orders.isEmpty()) return orders;
         var snapshots = snapshotMapper.selectList(new LambdaQueryWrapper<OrderSnapshot>()
                 .in(OrderSnapshot::getOrderNo, orders.stream().map(Order::getOrderNo).toList()));

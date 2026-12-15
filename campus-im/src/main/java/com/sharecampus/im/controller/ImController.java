@@ -31,6 +31,24 @@ public class ImController {
         return Result.success(imService.sessionInfo(sessionId));
     }
 
+    @PutMapping("/sessions/{sessionId}/pin")
+    public Result<Void> pin(@PathVariable String sessionId, @RequestParam boolean pinned) {
+        imService.pin(sessionId, pinned);
+        return Result.success();
+    }
+
+    @DeleteMapping("/sessions/{sessionId}")
+    public Result<Void> hide(@PathVariable String sessionId) {
+        imService.hide(sessionId);
+        return Result.success();
+    }
+
+    @PostMapping("/sessions/{sessionId}/support/{action}")
+    public Result<java.util.Map<String, Object>> support(@PathVariable String sessionId, @PathVariable String action,
+                                                         @RequestBody(required = false) java.util.Map<String, Object> body) {
+        return Result.success(imService.supportAction(sessionId, action, body));
+    }
+
     @GetMapping("/admin/students")
     public Result<List<java.util.Map<String, Object>>> students(@RequestParam(defaultValue="0") long afterId) {
         return Result.success(imService.students(afterId));

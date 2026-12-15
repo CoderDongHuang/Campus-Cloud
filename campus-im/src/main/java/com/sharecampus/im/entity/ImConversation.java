@@ -5,6 +5,8 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
 
 @Data
 @Document("im_conversation")
@@ -19,4 +21,6 @@ public class ImConversation {
     private String studentName;
     private String title;
     private Date updatedAt;
+    private Map<String, Object> support;
+    private List<Map<String, Object>> supportHistory;
 }

@@ -50,8 +50,9 @@ public class ProductQueryService {
     }
 
     public List<ProductSpu> spuList(Long categoryId, String keyword) {
+        var caller = com.sharecampus.common.security.UserContext.get();
         LambdaQueryWrapper<ProductSpu> wrapper = new LambdaQueryWrapper<ProductSpu>()
-                .eq(ProductSpu::getStatus, 1)
+                .eq(caller == null || !"ADMIN".equals(caller.getUserType()), ProductSpu::getStatus, 1)
                 .orderByDesc(ProductSpu::getSalesCount);
         if (categoryId != null) {
             wrapper.eq(ProductSpu::getCategoryId, categoryId);

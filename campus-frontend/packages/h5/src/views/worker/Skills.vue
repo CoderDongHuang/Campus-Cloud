@@ -9,6 +9,7 @@ const groups = [
   { name:'校园维修', items:[['ELECTRICAL','电路维修'],['PLUMBING','水管卫浴'],['LOCK','门窗锁具'],['FURNITURE','家具维修'],['NETWORK','网络调试']] },
   { name:'保洁服务', items:[['ROOM_CLEANING','宿舍保洁'],['DEEP_CLEANING','深度清洁'],['AIRCON_CLEANING','空调清洗'],['APPLIANCE_CLEANING','家电清洗']] },
   { name:'洗护服务', items:[['LAUNDRY','日常洗衣'],['BEDDING','床品洗护'],['SHOE_CLEANING','鞋靴清洗'],['DRY_CLEANING','衣物干洗']] },
+  { name:'校园生活', items:[['BICYCLE_REPAIR','自行车维修'],['CAMPUS_PICKUP','校园代取'],['CUSTOM_SERVICE','自定义服务']] },
   { name:'家电维修', items:[['AIRCON_REPAIR','空调维修'],['WASHER_REPAIR','洗衣机维修'],['FRIDGE_REPAIR','冰箱维修'],['HEATER_REPAIR','热水器维修'],['SMALL_APPLIANCE','小家电维修']] },
 ]
 const names = Object.fromEntries(groups.flatMap(group => group.items))

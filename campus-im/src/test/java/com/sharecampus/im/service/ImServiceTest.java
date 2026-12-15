@@ -84,9 +84,26 @@ class ImServiceTest {
         assertEquals(3L, query.getValue().getQueryObject().get("tenantId"));
     }
 
+    @Test void sessionPreferencesAreScopedToTenantAndUser() {
+        service.pin("support-7", true);
+        service.hide("support-7");
+        ArgumentCaptor<Query> queries = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> updates = ArgumentCaptor.forClass(Update.class);
+        verify(mongo, times(2)).upsert(queries.capture(), updates.capture(), eq(com.sharecampus.im.entity.ImSessionPreference.class));
+        assertEquals("3:7:support-7", queries.getAllValues().get(0).getQueryObject().get("_id"));
+        assertEquals("3:7:support-7", queries.getAllValues().get(1).getQueryObject().get("_id"));
+        assertEquals(true, ((org.bson.Document) updates.getAllValues().get(0).getUpdateObject().get("$set")).get("pinned"));
+        assertNotNull(((org.bson.Document) updates.getAllValues().get(1).getUpdateObject().get("$set")).get("hiddenAt"));
+        assertThrows(BizException.class, () -> service.hide("support-8"));
+        assertThrows(BizException.class, () -> service.pin("support-8", true));
+    }
+
     @Test void supportReceiverIsSchoolQueueAndReadOnlyAssistantsRejectSending() {
         ImMessage input = new ImMessage();
         input.setId("support-uuid"); input.setContent("咨询"); input.setSessionId("support-7");
+        var support = new com.sharecampus.im.entity.ImConversation();
+        support.setSupport(Map.of("status", "WAITING"));
+        when(mongo.findById("3:support-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(support);
         service.saveMessage(input);
         ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
         verify(mongo).findAndModify(any(Query.class), update.capture(), any(FindAndModifyOptions.class), eq(ImMessage.class));
@@ -102,7 +119,7 @@ class ImServiceTest {
         UserContext.get().setUserId(10L);
         assertThrows(BizException.class, () -> service.getMessages("support-7",1,20));
         var conversation = new com.sharecampus.im.entity.ImConversation();
-        conversation.setTenantId(3L); conversation.setStudentId(7L);
+        conversation.setTenantId(3L); conversation.setStudentId(7L); conversation.setSupport(Map.of("status", "ACTIVE", "adminId", 10L));
         when(mongo.findById("3:support-7",com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
         ImMessage input = new ImMessage();
         input.setId("reply-uuid"); input.setContent("本校回复"); input.setSessionId("support-7");
@@ -117,6 +134,9 @@ class ImServiceTest {
     @Test void workerCanReachBothSupportQueuesAndReceiveAdministratorReplies() {
         UserContext.get().setUserType("WORKER");
         when(contacts.contact(7L)).thenReturn(Result.success(Map.of("userType", "WORKER", "nickname", "测试师傅")));
+        var workerSupport = new com.sharecampus.im.entity.ImConversation();
+        workerSupport.setSupport(Map.of("status", "WAITING"));
+        when(mongo.findById("3:support-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(workerSupport);
         for (String type : java.util.List.of("support", "school")) {
             ImMessage input = new ImMessage();
             input.setId(type + "-worker-message");
@@ -140,6 +160,7 @@ class ImServiceTest {
             var conversation = new com.sharecampus.im.entity.ImConversation();
             conversation.setTenantId(3L);
             conversation.setStudentId(7L);
+            conversation.setSupport(Map.of("status", "ACTIVE", "adminId", 10L));
             when(mongo.findById("3:" + type + "-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
             ImMessage reply = new ImMessage();
             reply.setId(type + "-admin-reply");
@@ -155,4 +176,33 @@ class ImServiceTest {
             assertEquals(7L, fields.get("receiverId"));
         }
     }
+    @Test void supportRequiresRequestAndOnlyAssignedAdministratorCanReply() {
+        var conversation = new com.sharecampus.im.entity.ImConversation();
+        conversation.setTenantId(3L); conversation.setStudentId(7L);
+        when(mongo.findById("3:support-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
+        ImMessage message = new ImMessage();
+        message.setId("support-check"); message.setSessionId("support-7"); message.setContent("咨询");
+        assertThrows(BizException.class, () -> service.saveMessage(message));
+        UserContext.get().setUserType("ADMIN"); UserContext.get().setUserId(10L);
+        conversation.setSupport(Map.of("status", "ACTIVE", "adminId", 11L));
+        assertThrows(BizException.class, () -> service.saveMessage(message));
+    }
+
+    @Test void supportActionsUseConditionalUpdatesAndRejectDuplicateRating() {
+        var conversation = new com.sharecampus.im.entity.ImConversation();
+        conversation.setTenantId(3L); conversation.setStudentId(7L);
+        conversation.setSupport(Map.of("id", "case-1", "status", "ENDED"));
+        when(mongo.findById("3:support-7", com.sharecampus.im.entity.ImConversation.class)).thenReturn(conversation);
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(com.sharecampus.im.entity.ImConversation.class))).thenReturn(conversation);
+        service.supportAction("support-7", "rate", Map.of("id", "case-1", "score", 5));
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).findAndModify(query.capture(), any(Update.class), any(FindAndModifyOptions.class), eq(com.sharecampus.im.entity.ImConversation.class));
+        assertEquals("case-1", query.getValue().getQueryObject().get("support.id"));
+        assertEquals("ENDED", query.getValue().getQueryObject().get("support.status"));
+        assertTrue(query.getValue().getQueryObject().containsKey("support.score"));
+        assertThrows(BizException.class, () -> service.supportAction("support-7", "rate", Map.of("id", "case-1", "score", 6)));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(com.sharecampus.im.entity.ImConversation.class))).thenReturn(null);
+        assertThrows(BizException.class, () -> service.supportAction("support-7", "rate", Map.of("id", "case-1", "score", 5)));
+    }
+
 }

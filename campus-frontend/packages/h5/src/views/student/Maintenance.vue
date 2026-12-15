@@ -5,6 +5,7 @@ import http from '@shared/utils/request'
 import { formatDateTime } from '@shared/utils/date'
 import { useRoute, useRouter } from 'vue-router'
 import ServiceFeedback from '@/components/ServiceFeedback.vue'
+const props = defineProps<{ embedded?: boolean }>()
 const router = useRouter()
 const route = useRoute()
 const contactDetail = ref<any>(null)
@@ -272,7 +273,7 @@ onMounted(async () => {
 
 <template>
   <div class="maintenance-page">
-    <van-nav-bar :title="isWorker ? '维修工单' : '校园报修'" left-arrow @click-left="$router.back()" />
+    <van-nav-bar v-if="!props.embedded" :title="isWorker ? '维修工单' : '校园报修'" left-arrow @click-left="$router.back()" />
     <section v-if="submittedRequest" class="submitted-result" role="status"><strong>报修已提交</strong><p>{{ submittedRequest.requestNo }} · {{ statusText[submittedRequest.status] || submittedRequest.status }}</p><p>{{ submittedRequest.status === 'PENDING_QUOTE' ? '等待学校核定费用，报价后可在报修记录中继续支付。' : '等待学校安排师傅，派单后可查看联系方式并发起聊天。' }}</p><van-button size="small" @click="viewRecords">查看报修记录</van-button></section>
     <van-form v-if="!isWorker" class="form-card">
       <van-cell-group inset>

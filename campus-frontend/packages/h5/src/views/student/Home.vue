@@ -15,6 +15,8 @@ const businessStyles:Record<string, {icon:string; color:string}> = {
   洗衣服务:{icon:'cluster-o',color:'#f8eddd'},
   家电维修:{icon:'underway-o',color:'#f5e9ee'},
   电脑维护:{icon:'desktop-o',color:'#e8eefb'},
+  校园代取:{icon:'logistics',color:'#e8eefb'},
+  自定义服务:{icon:'edit',color:'#ece8f7'},
   自行车维修:{icon:'logistics',color:'#edf3de'},
   宿舍搬运:{icon:'bag-o',color:'#faebdf'},
   生活安装:{icon:'edit',color:'#ece8f7'},
@@ -44,7 +46,7 @@ onMounted(async () => {
 <template>
   <div class="home">
     <header><div><h1>校享云</h1><p>校园生活服务</p></div><button class="plain-button" @click="router.push('/student/addresses')"><van-icon name="location-o" /> 服务地址</button></header>
-    <form class="search" @submit.prevent="loadServices"><van-icon name="search" size="20" /><input v-model="keyword" aria-label="搜索服务" placeholder="搜索保洁、洗衣、维修" /><button>搜索</button></form>
+    <form class="search" @submit.prevent="loadServices"><van-icon name="search" size="20" /><input v-model="keyword" aria-label="搜索服务" placeholder="搜索维修、保洁、代取等服务" /><button>搜索</button></form>
     <section class="business-grid" aria-label="校园业务">
       <button v-for="business in businesses" :key="business.name" :class="{selected:selectedBusiness === business.name}" @click="selectBusiness(business.name)">
         <span class="business-icon" :style="{background:business.color}"><van-icon :name="business.icon" size="27" /></span>

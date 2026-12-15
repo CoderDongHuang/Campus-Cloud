@@ -58,6 +58,7 @@ public class ImService {
             if ((student() || worker()) && (type.equals("support") || type.equals("school")))
                 remember(sessionId, type, owner, null, TITLES.get(type));
         }
+        mongoTemplate.updateFirst(preferenceQuery(sessionId), new Update().unset("hiddenAt"), ImSessionPreference.class);
         return sessionInfo(sessionId);
     }
 
@@ -65,7 +66,7 @@ public class ImService {
         validatePage(page, size);
         if (!admin()) discoverLegacySessions(page, size);
         List<Map<String, Object>> result = new ArrayList<>();
-        if ((student() || worker()) && page == 1) {
+        if (student() || worker()) {
             for (String type : List.of("orders", "support", "coupons", "school")) {
                 String sessionId = type + "-" + AccessGuard.userId();
                 if (type.equals("support") || type.equals("school"))
@@ -78,12 +79,97 @@ public class ImService {
                         Criteria.where("workerId").is(AccessGuard.userId()));
         Query query = Query.query(new Criteria().andOperator(tenantCriteria(), access));
         if (!admin()) query.addCriteria(Criteria.where("type").nin("support", "school"));
-        query.with(Sort.by(Sort.Direction.DESC, "updatedAt", "_id")).skip((long)(page - 1) * size).limit(size);
+        query.with(Sort.by(Sort.Direction.DESC, "updatedAt", "_id"));
         for (ImConversation conversation : mongoTemplate.find(query, ImConversation.class)) {
             try { result.add(sessionInfo(conversation.getSessionId())); }
             catch (BizException revoked) { /* 已撤销的订单参与关系不再显示。 */ }
         }
-        return result;
+        result.removeIf(item -> {
+            ImSessionPreference preference = preference((String) item.get("sessionId"));
+            Date last = (Date) item.get("updatedAt");
+            return preference != null && preference.getHiddenAt() != null
+                    && (last == null || !last.after(preference.getHiddenAt()));
+        });
+        result.sort(Comparator.<Map<String, Object>, Boolean>comparing(item -> Boolean.TRUE.equals(item.get("pinned"))).reversed()
+                .thenComparing(item -> (Date) item.get("updatedAt"), Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(item -> (String) item.get("sessionId")));
+        long start = (long) (page - 1) * size;
+        if (start >= result.size()) return List.of();
+        return new ArrayList<>(result.subList((int) start, Math.min(result.size(), (int) start + size)));
+    }
+
+    private Query preferenceQuery(String sessionId) {
+        return Query.query(Criteria.where("_id").is(AccessGuard.tenantId() + ":" + AccessGuard.userId() + ":" + sessionId));
+    }
+
+    private ImSessionPreference preference(String sessionId) {
+        return mongoTemplate.findOne(preferenceQuery(sessionId), ImSessionPreference.class);
+    }
+
+    private Update preferenceUpdate(String sessionId) {
+        return new Update().setOnInsert("tenantId", AccessGuard.tenantId())
+                .setOnInsert("userId", AccessGuard.userId()).setOnInsert("sessionId", sessionId);
+    }
+
+    public void pin(String sessionId, boolean pinned) {
+        authorize(sessionId);
+        mongoTemplate.upsert(preferenceQuery(sessionId), preferenceUpdate(sessionId).set("pinned", pinned), ImSessionPreference.class);
+    }
+
+    public void hide(String sessionId) {
+        authorize(sessionId);
+        mongoTemplate.upsert(preferenceQuery(sessionId), preferenceUpdate(sessionId)
+                .set("hiddenAt", new Date()).set("pinned", false), ImSessionPreference.class);
+    }
+
+    public Map<String, Object> supportAction(String sessionId, String action, Map<String, Object> body) {
+        if (!"support".equals(specialType(sessionId))) throw new BizException(ErrorCode.FORBIDDEN);
+        requireSpecial(sessionId);
+        String conversationId = AccessGuard.tenantId() + ":" + sessionId;
+        Criteria criteria = Criteria.where("_id").is(conversationId);
+        Update update = new Update();
+        Date now = new Date();
+        switch (action) {
+            case "request" -> {
+                if (!student() && !worker()) throw new BizException(ErrorCode.FORBIDDEN);
+                ImConversation current = mongoTemplate.findById(conversationId, ImConversation.class);
+                if (current == null) throw new BizException(ErrorCode.FORBIDDEN);
+                Map<String, Object> previous = current.getSupport();
+                if (previous != null && !"ENDED".equals(previous.get("status")))
+                    throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "已有人工客服请求");
+                criteria.and("support.id").is(previous == null ? null : previous.get("id"));
+                criteria.and("support.status").in(null, "ENDED");
+                criteria.and("support.score").is(previous == null ? null : previous.get("score"));
+                if (previous != null) update.push("supportHistory", previous);
+                update.set("support", Map.of("id", UUID.randomUUID().toString(), "status", "WAITING", "requestedAt", now));
+            }
+            case "claim" -> {
+                AccessGuard.requireRole("ADMIN");
+                criteria.and("support.status").is("WAITING");
+                update.set("support.status", "ACTIVE").set("support.adminId", AccessGuard.userId()).set("support.startedAt", now);
+            }
+            case "end" -> {
+                AccessGuard.requireRole("ADMIN");
+                criteria.and("support.status").is("ACTIVE").and("support.adminId").is(AccessGuard.userId());
+                update.set("support.status", "ENDED").set("support.endedAt", now);
+            }
+            case "rate" -> {
+                if (!student() && !worker()) throw new BizException(ErrorCode.FORBIDDEN);
+                Object score = body == null ? null : body.get("score");
+                Object id = body == null ? null : body.get("id");
+                if (!(score instanceof Number) || ((Number) score).doubleValue() != ((Number) score).intValue()
+                        || ((Number) score).intValue() < 1 || ((Number) score).intValue() > 5 || !(id instanceof String))
+                    throw new BizException(ErrorCode.PARAM_ERROR);
+                criteria.and("support.status").is("ENDED").and("support.id").is(id).and("support.score").is(null);
+                update.set("support.score", ((Number) score).intValue()).set("support.ratedAt", now);
+            }
+            default -> throw new BizException(ErrorCode.PARAM_ERROR);
+        }
+        update.max("updatedAt", now);
+        ImConversation changed = mongoTemplate.findAndModify(Query.query(criteria), update,
+                FindAndModifyOptions.options().returnNew(true), ImConversation.class);
+        if (changed == null) throw new BizException(ErrorCode.PARAM_ERROR.getCode(), "客服状态已变化，请刷新后重试");
+        return sessionInfo(sessionId);
     }
 
     private void discoverLegacySessions(int page, int size) {
@@ -131,6 +217,8 @@ public class ImService {
             if (admin()) {
                 ImConversation conversation = mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class);
                 title += " · " + (conversation == null ? owner : conversation.getStudentName());
+                var response = contacts.contact(owner);
+                if (response != null && response.getCode() == 200) contact = response.getData();
             }
         } else {
             Map<?, ?> order = requireOrder(sessionId);
@@ -150,10 +238,20 @@ public class ImService {
         result.put("type", type);
         result.put("title", title);
         result.put("contact", contact);
+        ImSessionPreference preference = preference(sessionId);
+        result.put("pinned", preference != null && preference.isPinned());
+        Date updatedAt = last == null ? null : last.getCreatedAt();
+        if (type.equals("support")) {
+            ImConversation conversation = mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class);
+            if (conversation != null && conversation.getSupport() != null && conversation.getUpdatedAt() != null
+                    && (updatedAt == null || conversation.getUpdatedAt().after(updatedAt))) updatedAt = conversation.getUpdatedAt();
+            result.put("support", conversation == null ? null : conversation.getSupport());
+            if (admin()) result.put("supportHistory", conversation == null ? null : conversation.getSupportHistory());
+        }
         result.put("relatedSession", type.equals("order") || type.equals("maintenance") ? sessionId : null);
         result.put("readOnly", type.equals("orders") || type.equals("coupons"));
         result.put("lastMessage", last == null ? "" : last.getContent());
-        result.put("updatedAt", last == null ? null : last.getCreatedAt());
+        result.put("updatedAt", updatedAt);
         Criteria recipient = Criteria.where("receiverId").is(admin() ? 0L : AccessGuard.userId()).and("readAt").is(null);
         result.put("unread", mongoTemplate.count(Query.query(new Criteria().andOperator(messageCriteria(sessionId), recipient)), ImMessage.class));
         return result;
@@ -169,6 +267,14 @@ public class ImService {
             if (type.equals("orders") || type.equals("coupons")) throw new BizException(ErrorCode.FORBIDDEN);
             if ((student() || worker()) && mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class) == null)
                 remember(sessionId, type, owner, null, TITLES.get(type));
+            if (type.equals("support")) {
+                ImConversation conversation = mongoTemplate.findById(AccessGuard.tenantId() + ":" + sessionId, ImConversation.class);
+                Map<String, Object> support = conversation == null ? null : conversation.getSupport();
+                String status = support == null ? "" : String.valueOf(support.get("status"));
+                boolean allowed = admin() ? "ACTIVE".equals(status) && String.valueOf(AccessGuard.userId()).equals(String.valueOf(support.get("adminId")))
+                        : "WAITING".equals(status) || "ACTIVE".equals(status);
+                if (!allowed) throw new BizException(ErrorCode.FORBIDDEN.getCode(), admin() ? "请先接入人工服务" : "请先申请人工客服");
+            }
             receiver = admin() ? owner : 0L;
         } else {
             Map<?, ?> order = requireOrder(sessionId);

@@ -63,6 +63,56 @@ public class ProductCommandService {
 
     // ==================== 后台管理 ====================
 
+    public record Option(String name, java.math.BigDecimal price, int stock, int duration) {}
+    public record CampusService(String name, String description, List<Option> options) {}
+
+    public ProductSpu publish(CampusService input) {
+        AccessGuard.requireRole("ADMIN");
+        if (input.name() == null || !Set.of("自行车维修", "校园代取", "自定义服务").contains(input.name())
+                || input.description() == null || input.description().isBlank() || input.description().length() > 300
+                || input.options() == null || input.options().isEmpty() || input.options().size() > 20)
+            throw new BizException(ErrorCode.PARAM_ERROR);
+        Set<String> names = new HashSet<>();
+        for (Option option : input.options()) {
+            if (option == null || option.name() == null || option.name().isBlank() || option.name().length() > 40
+                    || !names.add(option.name().trim()) || option.price() == null || option.price().signum() <= 0
+                    || option.price().scale() > 2 || option.price().compareTo(java.math.BigDecimal.valueOf(99999)) > 0
+                    || option.stock() < 1 || option.duration() < 1 || option.duration() > 1440)
+                throw new BizException(ErrorCode.PARAM_ERROR, "请检查规格名称、价格、库存与时长");
+        }
+        var categories = categoryMapper.selectList(new LambdaQueryWrapper<ProductCategory>()
+                .eq(ProductCategory::getParentId, 0L).eq(ProductCategory::getName, input.name()).last("FOR UPDATE"));
+        ProductCategory category;
+        if (categories.isEmpty()) {
+            category = new ProductCategory();
+            category.setName(input.name());
+            saveCategory(category);
+        } else {
+            category = categories.get(0);
+            if (!Integer.valueOf(1).equals(category.getStatus())) throw new BizException(ErrorCode.PARAM_ERROR, "类目已停用");
+        }
+        if (!spuMapper.selectList(new LambdaQueryWrapper<ProductSpu>().eq(ProductSpu::getName, input.name())
+                .last("FOR UPDATE")).isEmpty()) throw new BizException(ErrorCode.PARAM_ERROR, "服务已存在，请在规格与价格中修改");
+        ProductSpu product = new ProductSpu();
+        product.setCategoryId(category.getId());
+        product.setName(input.name());
+        product.setDescription(input.description().trim());
+        product.setSalesCount(0);
+        product.setStatus(1);
+        saveSpu(product);
+        for (Option option : input.options()) {
+            ProductSku sku = new ProductSku();
+            sku.setSpuId(product.getId());
+            sku.setName(option.name().trim());
+            sku.setPrice(option.price());
+            sku.setOriginalPrice(option.price());
+            sku.setStock(option.stock());
+            sku.setDuration(option.duration());
+            saveSku(sku);
+        }
+        return product;
+    }
+
     public void saveSpu(ProductSpu spu) {
         AccessGuard.requireRole("ADMIN");
         spu.setId(null);

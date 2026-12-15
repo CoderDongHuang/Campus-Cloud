@@ -11,6 +11,12 @@ const draftKey = 'order-draft-' + spuId
 let draft:any = {}
 try { draft = JSON.parse(sessionStorage.getItem(draftKey) || '{}') } catch {}
 const serviceName = ref('')
+const prompts:Record<string,string> = {
+  自行车维修:'请填写车型、停放位置和故障情况',
+  校园代取:'请填写取件地点、物品和数量，服务地址为送达地点',
+  自定义服务:'请填写任务内容、范围和完成要求',
+}
+const prompt = computed(() => prompts[serviceName.value])
 const skus = ref<Sku[]>([])
 const selectedSkuId = ref<string>(String(route.query.skuId || draft.skuId || ''))
 const addressId = ref<string>(draft.addressId || '')
@@ -53,6 +59,10 @@ async function submit() {
   submitError.value = ''
   if (!selectedSku.value || !selectedAddress.value) {
     submitError.value = '请选择服务规格和服务地址'
+    return
+  }
+  if (prompt.value && !serviceRequest.value.trim()) {
+    submitError.value = prompt.value
     return
   }
   const appointment = new Date(appointmentTime.value)
@@ -104,7 +114,7 @@ onMounted(load)
         <van-cell v-if="selectedAddress" title="学生联系人" :value="selectedAddress.contactName + ' ' + selectedAddress.contactPhone" />
         <van-cell :title="addresses.length ? '新增或修改地址' : '请先添加服务地址'" is-link @click="router.push('/student/addresses')" />
         <van-field label="预约时间" required><template #input><input ref="appointmentInput" v-model="appointmentTime" type="datetime-local" aria-label="预约时间" :aria-invalid="!!submitError && !appointmentTime" :min="minTime" :max="maxTime" /></template></van-field>
-        <van-field v-model="serviceRequest" label="服务需求" type="textarea" rows="3" maxlength="1000" show-word-limit placeholder="请说明需要处理的问题、物品情况或其他上门要求" />
+        <van-field v-model="serviceRequest" label="服务需求" type="textarea" rows="3" maxlength="1000" show-word-limit :required="!!prompt" :placeholder="prompt || '请说明需要处理的问题、物品情况或其他上门要求'" />
         <van-cell title="预约说明" label="可预约未来 30 天。支付后等待师傅接单，接单后可在订单详情查看联系方式并自主发起聊天。" />
         <van-field label="优惠券"><template #input><select v-model="couponId" aria-label="优惠券"><option value="">不使用优惠券</option><option v-for="coupon in eligibleCoupons" :key="coupon.id" :value="String(coupon.id)">优惠值 {{ coupon.discountValue }} · 满 {{ coupon.useThreshold || 0 }} 可用</option></select></template></van-field>
       </van-cell-group>
