@@ -145,9 +145,14 @@ class SettlementFlowIntegrationTest {
         assertTrue(accounts.accounts().stream().allMatch(row -> row.get("account").toString().startsWith("**** ")));
         Long id=jdbc.queryForObject("SELECT id FROM payout_account WHERE method='BANK'",Long.class);
         String request="withdraw-request-0001";
-        var first=accounts.withdraw(new BigDecimal("40"),id,request);
-        assertEquals(first.getId(),accounts.withdraw(new BigDecimal("40"),id,request).getId());
+        var first=accounts.withdraw(new BigDecimal("40"),id,request,"  本月服务收入  ");
+        assertEquals("本月服务收入", first.getApplyRemark());
+        assertEquals("本月服务收入", service.withdrawals(7L).get(0).getApplyRemark());
+        assertEquals(first.getId(),accounts.withdraw(new BigDecimal("40"),id,request,"本月服务收入").getId());
+        assertThrows(BizException.class, () -> accounts.withdraw(new BigDecimal("40"),id,request,"其他用途"));
         assertThrows(BizException.class, () -> accounts.withdraw(new BigDecimal("41"),id,request));
+        assertThrows(BizException.class, () -> accounts.withdraw(BigDecimal.ONE,id,"withdraw-invalid-note-001","备".repeat(201)));
+        assertEquals(1, service.withdrawals(7L).size());
         service.approveWithdraw(first.getId());
         service.approveWithdraw(first.getId());
         assertEquals("APPROVED",service.withdrawals(7L).get(0).getStatus());
@@ -159,6 +164,21 @@ class SettlementFlowIntegrationTest {
         identity(8L,3L,"WORKER");
         assertTrue(accounts.accounts().isEmpty());
         assertThrows(BizException.class, () -> accounts.withdraw(BigDecimal.ONE,id,"withdraw-request-0002"));
+    }
+    @Test void optionalWithdrawalRemarkSupportsLegacyRetriesAndAdminReview() {
+        seedWallet();
+        identity(7L, 3L, "WORKER");
+        accounts.bind(new PayoutAccountService.AccountInput("ALIPAY", "张师傅", "18800003101", ""));
+        Long accountId = jdbc.queryForObject("SELECT id FROM payout_account", Long.class);
+        var first = accounts.withdraw(BigDecimal.TEN, accountId, "withdraw-legacy-note-001");
+        jdbc.update("UPDATE withdraw_apply SET apply_remark=NULL WHERE id=?", first.getId());
+        assertEquals(first.getId(), accounts.withdraw(BigDecimal.TEN, accountId, "withdraw-legacy-note-001", "  ").getId());
+        var second = accounts.withdraw(BigDecimal.ONE, accountId, "withdraw-max-note-0001", "备".repeat(200));
+        identity(10L, 3L, "ADMIN");
+        assertTrue(service.pendingWithdraws().stream().anyMatch(row -> row.getId().equals(second.getId())
+                && row.getApplyRemark().length() == 200));
+        identity(10L, 4L, "ADMIN");
+        assertTrue(service.pendingWithdraws().isEmpty());
     }
     @Test void tipCreditsFullAmountAndDuplicateEventIsIgnored() {
         seedWallet();

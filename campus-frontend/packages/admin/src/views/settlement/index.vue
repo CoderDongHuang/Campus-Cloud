@@ -55,12 +55,14 @@ onMounted(() => { fetch(); loadTips() })
     <el-card header="提现审核">
       <el-table :data="withdraws">
         <el-table-column prop="withdrawNo" label="提现单号" width="200"/>
-        <el-table-column prop="userId" label="师傅ID" width="100"/>
+        <el-table-column prop="userId" label="师傅编号" min-width="180"/>
         <el-table-column prop="amount" label="金额(¥)"/>
         <el-table-column label="收款方式" width="100"><template #default="{row}">{{ methods[row.payoutMethod] || row.channel }}</template></el-table-column>
         <el-table-column prop="recipientName" label="收款人" width="100" />
         <el-table-column prop="recipientAccount" label="收款账号" width="140" />
         <el-table-column prop="bankName" label="开户银行" width="160" />
+        <el-table-column prop="applyRemark" label="提现备注" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="auditRemark" label="审核说明" min-width="180" show-overflow-tooltip />
         <el-table-column prop="status" label="状态" width="180">
           <template #default="{row}"><el-tag :type="row.status==='APPROVED'?'success':'warning'" size="small">{{ statuses[row.status] || row.status }}</el-tag></template>
         </el-table-column>
@@ -81,8 +83,8 @@ onMounted(() => { fetch(); loadTips() })
       <el-table :data="tips">
         <el-table-column prop="relatedOrderNo" label="服务订单号" min-width="210" />
         <el-table-column prop="payOrderNo" label="支付单号" min-width="210" />
-        <el-table-column prop="userId" label="学生ID" min-width="180" />
-        <el-table-column prop="workerId" label="师傅ID" min-width="180" />
+        <el-table-column prop="userId" label="学生编号" min-width="180" />
+        <el-table-column prop="workerId" label="师傅编号" min-width="180" />
         <el-table-column prop="amount" label="打赏金额（元）" width="130" />
         <el-table-column label="支付状态" width="100"><template #default="{row}">{{ ({PAY_SUCCESS:'已支付',PAYING:'待支付',PAY_FAILED:'支付失败',CLOSED:'已关闭'} as Record<string,string>)[row.status] || row.status }}</template></el-table-column>
         <el-table-column label="支付时间" width="170"><template #default="{row}">{{ formatDateTime(row.payTime) }}</template></el-table-column>

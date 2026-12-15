@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS withdraw_apply (
     channel VARCHAR(20),
     payout_method VARCHAR(20), payout_account_id BIGINT, recipient_name VARCHAR(50), recipient_account VARCHAR(100), bank_name VARCHAR(100), request_id VARCHAR(64),
     status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-    audit_time DATETIME, audit_remark VARCHAR(500), channel_trade_no VARCHAR(100),
+    audit_time DATETIME, audit_remark VARCHAR(500), apply_remark VARCHAR(200), channel_trade_no VARCHAR(100),
     apply_time DATETIME,
     complete_time DATETIME,
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,

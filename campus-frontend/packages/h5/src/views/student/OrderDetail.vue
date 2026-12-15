@@ -6,6 +6,7 @@ import http from '@shared/utils/request'
 import AftercarePanel from '@shared/components/AftercarePanel.vue'
 import ServiceFeedback from '@/components/ServiceFeedback.vue'
 import { formatDateTime } from '@shared/utils/date'
+import { formatBusinessText } from '@shared/utils/businessText'
 const route = useRoute()
 const router = useRouter()
 const order = ref<any>({})
@@ -125,7 +126,7 @@ onMounted(() => load().catch((error) => showFailToast(error.message || '详情�
       <van-button block :loading="busy" @click="decline">退回工单池</van-button>
     </van-cell-group>
     <ServiceFeedback v-if="!worker && order.status === 'COMPLETED' && order.workerId" :key="order.orderId" :order-id="order.orderId" :worker-name="workerContact.nickname" />
-    <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="item.remark" :label="formatDateTime(item.createTime)" /></van-cell-group>
+    <van-cell-group inset title="服务进度"><van-cell v-for="item in logs" :key="item.logId" :title="formatBusinessText(item.remark)" :label="formatDateTime(item.createTime)" /></van-cell-group>
     <AftercarePanel v-if="!worker && order.status === 'COMPLETED'" :order-no="order.orderNo" :completed="true" />
   </div>
 </template>

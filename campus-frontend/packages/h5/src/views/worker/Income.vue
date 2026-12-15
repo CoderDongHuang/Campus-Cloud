@@ -11,6 +11,7 @@ const withdrawals = ref<any[]>([])
 const accounts = ref<any[]>([])
 const accountId = ref('')
 const amount = ref('')
+const remark = ref('')
 const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -20,7 +21,7 @@ const statuses: Record<string, string> = {
   PENDING: '待校方审核', APPROVED: '审核通过，待出款', PAID: '已出款', REJECTED: '已驳回', FAILED: '出款失败',
 }
 const requestKey = 'campus-withdraw-' + localStorage.getItem('userId')
-const pending = ref<{ amount: string; accountId: string; requestId: string } | null>(null)
+const pending = ref<{ amount: string; accountId: string; requestId: string; remark?: string } | null>(null)
 try {
   pending.value = JSON.parse(sessionStorage.getItem(requestKey) || 'null')
 } catch {
@@ -29,8 +30,13 @@ try {
 if (pending.value) {
   amount.value = pending.value.amount
   accountId.value = pending.value.accountId
+  remark.value = pending.value.remark || ''
 }
 const money = (value: any) => Number(value || 0).toFixed(2)
+function withdrawAll() {
+  if (pending.value || busy.value || loading.value || error.value) return
+  amount.value = money(wallet.value.availableAmount)
+}
 async function load() {
   const current = ++generation
   loading.value = true
@@ -68,13 +74,14 @@ async function withdraw() {
       confirmButtonText: '提交申请', cancelButtonText: '取消',
     })
     if (!pending.value) {
-      pending.value = { amount: amount.value, accountId: accountId.value, requestId: crypto.randomUUID() }
+      pending.value = { amount: amount.value, accountId: accountId.value, remark: remark.value.trim(), requestId: crypto.randomUUID() }
       sessionStorage.setItem(requestKey, JSON.stringify(pending.value))
     }
     await http.post('/settlement/withdraw', pending.value)
     pending.value = null
     sessionStorage.removeItem(requestKey)
     amount.value = ''
+    remark.value = ''
     showSuccessToast('提现申请已提交')
     await load()
   } catch (failure: any) {
@@ -115,14 +122,17 @@ onMounted(load)
     </van-cell-group>
     <section class="apply">
       <h2>申请提现</h2>
-      <van-field v-model="amount" type="number" label="提现金额" placeholder="最多两位小数" :disabled="!!pending || busy" />
+      <van-field v-model="amount" type="number" label="提现金额" placeholder="最多两位小数" :disabled="!!pending || busy">
+        <template #button><van-button size="small" type="primary" plain :disabled="!!pending || busy || loading || !!error || Number(wallet.availableAmount || 0) <= 0" @click="withdrawAll">全部提现</van-button></template>
+      </van-field>
+      <van-field v-model="remark" label="提现备注" type="textarea" rows="2" maxlength="200" show-word-limit placeholder="选填，可填写本次提现说明" :disabled="!!pending || busy" />
       <p>申请交由本校管理员审核，审核通过后等待出款。</p>
       <van-button block round type="primary" :loading="busy" :disabled="loading || !!error" @click="withdraw">{{ pending ? '重试上次申请' : '提交提现申请' }}</van-button>
     </section>
     <van-cell-group inset title="提现记录">
       <van-cell v-if="!withdrawals.length" title="暂无提现记录" />
       <van-cell v-for="item in withdrawals" :key="item.id" :title="'¥' + money(item.amount) + ' · ' + (methods[item.payoutMethod] || '收款账户')"
-        :value="statuses[item.status] || item.status" :label="[item.recipientAccount, formatDateTime(item.applyTime), item.auditRemark].filter(Boolean).join(' · ')" />
+        :value="statuses[item.status] || item.status" :label="[item.recipientAccount, formatDateTime(item.applyTime), item.applyRemark ? '提现备注 ' + item.applyRemark : '', item.auditRemark ? '审核说明 ' + item.auditRemark : ''].filter(Boolean).join(' · ')" />
     </van-cell-group>
   </div>
 </template>

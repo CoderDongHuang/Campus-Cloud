@@ -3,6 +3,8 @@ import { ref, onMounted } from 'vue'
 import http from '@shared/utils/request'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AftercarePanel from '@shared/components/AftercarePanel.vue'
+import { formatBusinessText } from '@shared/utils/businessText'
+import { formatDateTime } from '@shared/utils/date'
 
 const orders = ref<any[]>([])
 const refunds = ref<any[]>([])
@@ -95,7 +97,7 @@ onMounted(fetchOrders)
       </el-table>
       <el-button :disabled="page === 1" @click="page--; fetchOrders()">上一页</el-button><span>第 {{ page }} 页</span><el-button :disabled="orders.length < 20" @click="page++; fetchOrders()">下一页</el-button>
     </el-card>
-    <el-dialog :model-value="!!details" title="订单详情" @close="details = null"><template v-if="details"><el-descriptions :column="1" border><el-descriptions-item label="订单号">{{ details.order.orderNo }}</el-descriptions-item><el-descriptions-item label="状态">{{ statusMap[details.order.status] }}</el-descriptions-item><el-descriptions-item label="师傅">{{ details.order.workerId || '待分派' }}</el-descriptions-item><el-descriptions-item label="预约">{{ details.order.appointmentTime }}</el-descriptions-item></el-descriptions><el-timeline><el-timeline-item v-for="item in details.logs" :key="item.logId" :timestamp="item.createTime">{{ item.remark }}</el-timeline-item></el-timeline></template></el-dialog>
+    <el-dialog :model-value="!!details" title="订单详情" @close="details = null"><template v-if="details"><el-descriptions :column="1" border><el-descriptions-item label="订单号">{{ details.order.orderNo }}</el-descriptions-item><el-descriptions-item label="状态">{{ statusMap[details.order.status] }}</el-descriptions-item><el-descriptions-item label="师傅编号">{{ details.order.workerId || '待分派' }}</el-descriptions-item><el-descriptions-item label="预约">{{ formatDateTime(details.order.appointmentTime) }}</el-descriptions-item></el-descriptions><el-timeline><el-timeline-item v-for="item in details.logs" :key="item.logId" :timestamp="formatDateTime(item.createTime)">{{ formatBusinessText(item.remark) }}</el-timeline-item></el-timeline></template></el-dialog>
   </div>
 </template>
 
